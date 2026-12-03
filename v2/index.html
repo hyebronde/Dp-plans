@@ -615,6 +615,28 @@ html.float-ui #panel:not(.min) .pclose,html:not(.float-ui):not(.lay-book):not(.l
 .pclose::before{content:"";position:absolute;inset:-6px}
 #panel .pbody>h3:first-child{padding-right:44px}
 html.night .pclose,html.night .qx{color:#5f6167}
+
+/* sky: sun & moon */
+#vpop.sky{width:272px}
+#vpop .skywrap{display:grid;place-items:center;margin:2px 0 0;touch-action:none;cursor:grab}
+#vpop .skydial{display:block;max-width:100%;height:auto}
+#vpop .skyhint{text-align:center;margin-top:0}
+#vpop .skyinfo{display:grid;gap:2px;font-size:12.5px;color:#55575d;margin:4px 2px 10px;line-height:1.35}
+#vpop .skyinfo b{color:#2B2B2E;font-weight:600}
+#vpop .skychips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+#vpop .skychips{flex-wrap:nowrap;gap:4px}
+#vpop .skychips button{flex:1 1 0;min-width:0;height:44px;border:0;border-radius:12px;background:#E8E9EC;box-shadow:var(--up-s);font-size:12px;color:#2B2B2E;padding:0 2px}
+#vpop .skychips button:active{box-shadow:var(--in)}
+#vpop .skyrow{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+#vpop .skyrow input,#vpop .skyrow select{width:100%;height:44px;border:0;border-radius:12px;background:#E8E9EC;box-shadow:var(--in);padding:0 8px;font:inherit;font-size:13.5px;color:#2B2B2E;min-width:0}
+#vpop .qd{margin:2px 0 10px}
+#vpop .vl b{color:#2B2B2E;font-weight:600}
+#vpop .vsky{width:100%;border:0;background:transparent;font:inherit;text-align:left;cursor:pointer;color:inherit;padding:0}
+#vpop .vgo{color:#E8590C;font-weight:600;font-size:13px}
+.qlab{display:block;font-size:11.5px;color:#8a8c92;margin:0 2px -4px}
+.qlab b{color:#2B2B2E;font-weight:600}
+.qdims button{flex:1;min-width:0;font-size:12.5px}
+.qmsg{margin:0;font-size:12.5px;color:#55575d;line-height:1.35}
 </style>
 </head>
 <body>

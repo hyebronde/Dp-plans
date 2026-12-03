@@ -494,6 +494,125 @@ function moveSVG(p, px, edit) {
   }
   return out;
 }
+
+// ---------- sun & moon: where daylight / moonlight comes through the windows ----------
+const CITIES = [['bkk', 'กรุงเทพฯ', 13.75, 100.5, 'Asia/Bangkok', 7], ['cnx', 'เชียงใหม่', 18.79, 98.98, 'Asia/Bangkok', 7], ['kkc', 'ขอนแก่น', 16.44, 102.83, 'Asia/Bangkok', 7], ['hkt', 'ภูเก็ต', 7.88, 98.39, 'Asia/Bangkok', 7],
+  ['sin', 'สิงคโปร์', 1.35, 103.82, 'Asia/Singapore', 8], ['tyo', 'โตเกียว', 35.68, 139.69, 'Asia/Tokyo', 9], ['sel', 'โซล', 37.57, 126.98, 'Asia/Seoul', 9], ['syd', 'ซิดนีย์', -33.87, 151.21, 'Australia/Sydney', 10],
+  ['lon', 'ลอนดอน', 51.51, -.13, 'Europe/London', 0], ['par', 'ปารีส', 48.86, 2.35, 'Europe/Paris', 1], ['nyc', 'นิวยอร์ก', 40.71, -74.01, 'America/New_York', -5], ['lax', 'ลอสแอนเจลิส', 34.05, -118.24, 'America/Los_Angeles', -8]];
+const TIME_PRESET = { 'กลางวัน': '13:00', 'กลางคืน': '21:00', 'เช้า': '08:00', 'เย็น / Golden hour': '17:40', 'Blue hour': '18:35', 'ในสตูดิโอ': '13:00' };
+const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const defaultSky = sc => ({ on: sc.time !== 'ในสตูดิโอ' && sc.plan.items.some(i => i.type === 'window'), north: 0, city: 'bkk', date: todayISO(), time: TIME_PRESET[sc.time] || '13:00', gain: 100 });
+const skyOf = sc => sc.sky || defaultSky(sc);
+const ensureSky = sc => (sc.sky = sc.sky || defaultSky(sc));
+const cityOf = s => CITIES.find(c => c[0] === s.city) || CITIES[0];
+function tzOff(c, date) {
+  try {
+    const t = new Intl.DateTimeFormat('en-US', { timeZone: c[4], timeZoneName: 'shortOffset' }).formatToParts(new Date(date + 'T12:00:00Z')).find(p => p.type === 'timeZoneName').value;
+    const m = t.match(/GMT([+-]\d+)(?::(\d+))?/); if (m) return +m[1] + (m[2] ? Math.sign(+m[1] || 1) * m[2] / 60 : 0);
+    if (t === 'GMT') return 0;
+  } catch (_) { }
+  return c[5];
+}
+const hm2min = t => { const [h, m] = String(t || '12:00').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const min2hm = v => { v = ((Math.round(v) % 1440) + 1440) % 1440; return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0'); };
+function jdOf(date, mins, tz) { const [Y, M, Dd] = date.split('-').map(Number); return (Date.UTC(Y, M - 1, Dd, 0, mins) - tz * 3600e3) / 864e5 + 2440587.5; }
+function altAz(ra, dec, n, lat, lon) {
+  const H = rad((280.46061837 + 360.98564736629 * n) % 360 + lon) - ra, la = rad(lat);
+  const alt = Math.asin(Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(H));
+  const az = Math.atan2(-Math.sin(H), Math.tan(dec) * Math.cos(la) - Math.sin(la) * Math.cos(H));
+  return { alt: deg(alt), az: (deg(az) + 360) % 360 };
+}
+function sunPos(jd, lat, lon) {
+  const n = jd - 2451545, g = rad((357.528 + .9856003 * n) % 360), L = (280.46 + .9856474 * n) % 360;
+  const lam = rad(L + 1.915 * Math.sin(g) + .02 * Math.sin(2 * g)), eps = rad(23.439 - 4e-7 * n);
+  const p = altAz(Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)), Math.asin(Math.sin(eps) * Math.sin(lam)), n, lat, lon);
+  p.lon = lam; return p;
+}
+function moonPos(jd, lat, lon) {
+  const d = jd - 2451543.5, N = rad(125.1228 - .0529538083 * d), i = rad(5.1454), w = rad(318.0634 + .1643573223 * d), e = .0549, M = rad(115.3654 + 13.0649929509 * d);
+  let E = M + e * Math.sin(M) * (1 + e * Math.cos(M));
+  for (let k = 0; k < 3; k++) E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+  const xv = Math.cos(E) - e, yv = Math.sqrt(1 - e * e) * Math.sin(E), v = Math.atan2(yv, xv);
+  const xh = Math.cos(N) * Math.cos(v + w) - Math.sin(N) * Math.sin(v + w) * Math.cos(i), yh = Math.sin(N) * Math.cos(v + w) + Math.cos(N) * Math.sin(v + w) * Math.cos(i), zh = Math.sin(v + w) * Math.sin(i);
+  let lo = Math.atan2(yh, xh), la = Math.atan2(zh, Math.hypot(xh, yh));
+  const Ms = rad(356.047 + .9856002585 * d), Ls = Ms + rad(282.9404 + 4.70935e-5 * d), Lm = M + w + N, Dm = Lm - Ls, F = Lm - N, sn = Math.sin;
+  lo += rad(-1.274 * sn(M - 2 * Dm) + .658 * sn(2 * Dm) - .186 * sn(Ms) - .059 * sn(2 * M - 2 * Dm) - .057 * sn(M - 2 * Dm + Ms) + .053 * sn(M + 2 * Dm) + .046 * sn(2 * Dm - Ms) + .041 * sn(M - Ms) - .035 * sn(Dm) - .031 * sn(M + Ms));
+  la += rad(-.173 * sn(F - 2 * Dm) - .055 * sn(M - F - 2 * Dm) - .046 * sn(M + F - 2 * Dm) + .033 * sn(F + 2 * Dm) + .017 * sn(2 * M + F));
+  const eps = rad(23.4393 - 3.563e-7 * d), xe = Math.cos(lo) * Math.cos(la), ye = Math.sin(lo) * Math.cos(la), ze = Math.sin(la);
+  const p = altAz(Math.atan2(ye * Math.cos(eps) - ze * Math.sin(eps), xe), Math.asin(ye * Math.sin(eps) + ze * Math.cos(eps)), jd - 2451545, lat, lon);
+  p.alt -= .95 * Math.cos(rad(p.alt));
+  const el = Math.acos(clamp(Math.cos(lo - Ls) * Math.cos(la), -1, 1));
+  p.illum = (1 - Math.cos(el)) / 2; p.waxing = Math.sin(lo - Ls) > 0;
+  return p;
+}
+// sunrise / sunset / golden / blue for the day (scan every 4 min)
+function sunDay(s) {
+  const c = cityOf(s), tz = tzOff(c, s.date), out = {}, path = [];
+  let prev = null;
+  for (let m = 0; m <= 1440; m += 4) {
+    const a = sunPos(jdOf(s.date, m, tz), c[2], c[3]).alt;
+    if (m % 12 === 0) path.push([m, a]);
+    if (prev !== null) {
+      const cross = lv => (prev < lv) !== (a < lv) ? m - 4 + 4 * (lv - prev) / (a - prev) : null;
+      const r = cross(-.83); if (r !== null) out[a > prev ? 'rise' : 'set'] = r;
+      const g = cross(6); if (g !== null) out[a > prev ? 'goldAM' : 'gold'] = g;
+      const b = cross(-6); if (b !== null) out[a > prev ? 'blueAM' : 'blue'] = b;
+    }
+    prev = a;
+  }
+  out.path = path;
+  return out;
+}
+const COMPASS8 = ['เหนือ', 'ตอ.เฉียงเหนือ', 'ตะวันออก', 'ตอ.เฉียงใต้', 'ใต้', 'ตต.เฉียงใต้', 'ตะวันตก', 'ตต.เฉียงเหนือ'];
+const dirName = az => COMPASS8[Math.round(az / 45) % 8];
+// azimuth (0 = north, clockwise) -> plan angle (0 = +x, clockwise, plan up = -90)
+const planAng = (s, az) => -90 + (s.north || 0) + az;
+function skyState(sc) {
+  const s = sc.sky; if (!s || !s.on) return null;
+  const c = cityOf(s), tz = tzOff(c, s.date), jd = jdOf(s.date, hm2min(s.time), tz);
+  const sun = sunPos(jd, c[2], c[3]), moon = moonPos(jd, c[2], c[3]), g = (s.gain ?? 100) / 100;
+  let body = null, k, sky, direct = 0;
+  if (sun.alt > -.8) {
+    const a = Math.max(0, sun.alt);
+    body = { ...sun, kind: 'sun' }; k = a < 2 ? 2300 : a < 6 ? 2800 : a < 12 ? 3500 : a < 25 ? 4600 : 5600;
+    direct = clamp((sun.alt + .8) / 6, 0, 1); sky = .5 + .5 * clamp(a / 30, 0, 1);
+  } else if (sun.alt > -8) { k = 9000; sky = .14 + .3 * (1 + sun.alt / 8); }
+  else if (moon.alt > 0) { body = { ...moon, kind: 'moon' }; k = 7200; direct = .4 * moon.illum * clamp(moon.alt / 8, 0, 1); sky = .08 + .14 * moon.illum; }
+  else { k = 8000; sky = .05; }
+  return { s, sun, moon, body, k, direct: direct * g, sky: sky * g };
+}
+// hard patch of sun (or moon) on the floor through one window
+function sunPatch(segs, it, st, shaft) {
+  const b = st.body; if (!b || b.alt < .5 || st.direct < .02) return '';
+  const th = rad(planAng(st.s, b.az)), ux = Math.cos(th), uy = Math.sin(th);
+  const r = rad(it.rot || 0), nx = -Math.cos(r), ny = -Math.sin(r);
+  if (ux * nx + uy * ny < .06) return '';
+  const tA = Math.tan(rad(b.alt)), d1 = shaft ? .02 : Math.min(14, (+it.sill || .9) / tA), d2 = Math.min(16, (+it.head || 2.1) / tA);
+  const dx = -ux, dy = -uy, ax = -Math.sin(r), ay = Math.cos(r), hw = .55 * (it.s || 1), A = [], B = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = -hw + 2 * hw * i / 10, px = it.x + ax * t - nx * .03, py = it.y + ay * t - ny * .03;
+    const hit = castRay(px, py, dx, dy, d2, segs);
+    if (hit <= d1) continue;
+    A.push([px + dx * d1, py + dy * d1]); B.push([px + dx * hit, py + dy * hit]);
+  }
+  if (A.length < 2) return '';
+  return 'M' + A.concat(B.reverse()).map(p => p[0].toFixed(3) + ' ' + p[1].toFixed(3)).join('L') + 'Z';
+}
+function compassSVG(p, st, px, edit) {
+  const pts = p.walls.flatMap(w => [w.a, w.b]).concat(p.items.map(i => [i.x, i.y]));
+  if (!pts.length) return '';
+  const R = Math.max(.32, 24 * px), x = Math.max(...pts.map(q => q[0])) + R + .35, y = Math.min(...pts.map(q => q[1])) + R;
+  const s = st.s, nA = rad(planAng(s, 0)), sw = Math.max(.008, px * 1.2);
+  let g = `<circle r="${R}" fill="${PAPER}" fill-opacity=".92" stroke="${INK}" stroke-opacity=".35" stroke-width="${sw}"/>`;
+  g += `<path d="M${Math.cos(nA) * R * .95} ${Math.sin(nA) * R * .95}L${Math.cos(nA + 2.7) * R * .3} ${Math.sin(nA + 2.7) * R * .3}L${Math.cos(nA - 2.7) * R * .3} ${Math.sin(nA - 2.7) * R * .3}Z" fill="${INK}" fill-opacity=".75"/>`;
+  g += txt(Math.cos(nA) * R * 1.32, Math.sin(nA) * R * 1.32 + R * .14, 'N', R * .42, `fill="${INK}" font-weight="700"`);
+  for (const [b, col] of [[st.sun, '#FF8A1F'], [st.moon, '#9aa6c8']]) {
+    const up = b.alt > 0, rr = up ? R * (.25 + .75 * (1 - b.alt / 90)) : R, a = rad(planAng(s, b.az));
+    if (b === st.moon && !up) continue;
+    g += `<circle cx="${(Math.cos(a) * rr).toFixed(3)}" cy="${(Math.sin(a) * rr).toFixed(3)}" r="${R * .2}" fill="${up ? col : 'none'}" stroke="${col}" stroke-width="${sw * 1.5}"/>`;
+  }
+  return `<g ${edit ? 'data-sky="1" style="cursor:pointer"' : ''} transform="translate(${x.toFixed(3)} ${y.toFixed(3)})">${g}</g>`;
+}
 function planSVG(sc, o) {
   applyAims(sc);
   const p0 = sc.plan, p = visiblePlan(p0), px = o.px, edit = !!o.edit;
@@ -513,13 +632,23 @@ function planSVG(sc, o) {
   const segs = occluders(p), night = document.documentElement.classList.contains('night');
   const casters = p.items.filter(i => i.cat === 'person' || SHADOW_SET.includes(i.type));
   const blur = Math.max(.035, 3 * px);
-  defs += `<filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${blur.toFixed(3)}"/></filter>`;
+  defs += `<filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${blur.toFixed(3)}"/></filter><filter id="pen" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="${(blur * .35).toFixed(3)}"/></filter>`;
+  const sky = skyState(sc), gain = (o.gain ?? S.proj?.gain ?? 100) / 100;
+  let sunc = '';
   for (const it of p.items) {
     if (it.off) continue;
     if (it.cat === 'light' || (it.type === 'window' && it.sun)) {
-      const c0 = it.type === 'window' ? kColor(it.k) : lightColor(it), dim = (it.dim ?? 100) / 100, r = +it.reach || 3;
+      const win = it.type === 'window', follow = win && sky && it.follow !== false;
+      const c0 = win ? kColor(follow ? sky.k : it.k) : lightColor(it), dim = (it.dim ?? 100) / 100 * (follow ? sky.sky : 1) * (win ? 1 : gain);
+      if (dim <= .005) continue;
+      const r = (+it.reach || 3) * (.35 + .65 * Math.sqrt(Math.min(1.5, dim)));
       const c = night ? mixHex(c0, '#ffffff', it.mode === 'rgb' ? .15 : .55) : c0;
-      const base = (night ? .95 : .7) * dim;
+      const base = Math.min(1, (night ? .95 : .7) * dim);
+      if (follow) {
+        const sp = sunPatch(segs, it, sky);
+        const sc2 = night ? mixHex(kColor(sky.k), '#ffffff', .45) : mixHex(kColor(sky.k), '#ffb000', .25), so = Math.min(.9, (night ? .75 : .68) * sky.direct * (it.dim ?? 100) / 100);
+        if (sp) sunc += `<path d="${sunPatch(segs, it, sky, true)}" fill="${sc2}" fill-opacity="${(so * .28).toFixed(3)}"/><path d="${sp}" fill="${sc2}" fill-opacity="${so.toFixed(3)}"/>`;
+      }
       // inverse-square-ish falloff: bright near the head, long soft tail
       const st = [0, .06, .15, .3, .5, .72, 1].map(t => `<stop offset="${t}" stop-color="${c}" stop-opacity="${(base * Math.pow(1 - t, 1.6) / (1 + t * t * 9) + (t < 1 ? .02 : 0)).toFixed(3)}"/>`).join('');
       defs += `<radialGradient id="lg${it.id}" gradientUnits="userSpaceOnUse" cx="${it.x}" cy="${it.y}" r="${r}">${st}</radialGradient>`;
@@ -532,7 +661,8 @@ function planSVG(sc, o) {
       camc += `<path d="${visPath(segs, it.x, it.y, it.rot || 0, hfov(it), r)}" fill="${c}" fill-opacity="${on ? (o.activeCam ? .16 : .08) : .03}" stroke="${c}" stroke-opacity="${on ? .75 : .2}" stroke-width="${Math.max(.012, px * 1.3)}" stroke-dasharray="${on && o.activeCam ? 'none' : '.08 .06'}"/>`;
     }
   }
-  out += `<g filter="url(#soft)" style="mix-blend-mode:${night ? 'screen' : 'multiply'}">${cones}</g>` + camc;
+  out += `<g filter="url(#soft)" style="mix-blend-mode:${night ? 'screen' : 'multiply'}">${cones}</g>` + (sunc ? `<g filter="url(#pen)" style="mix-blend-mode:${night ? 'screen' : 'multiply'}">${sunc}</g>` : '') + camc;
+  if (sky && !o.noSky) out += compassSVG(p, sky, px, edit);
   out += coverageSVG(p, segs, px) + moveSVG(p, px, edit);
   // walls
   const block = (o.wallStyle || S.proj?.wallStyle) === 'block';
@@ -821,23 +951,29 @@ const HINTS = {
 };
 function toggleView(force) {
   let v = $('#vpop');
-  if (v && !force) { v.remove(); return; }
+  if (v && !force && !v.classList.contains('sky')) { v.remove(); return; }
   if (!v) { v = document.createElement('div'); v.id = 'vpop'; v.setAttribute('role', 'dialog'); document.body.appendChild(v); }
+  v.classList.remove('sky');
   const seg = (k, opts, cur) => `<div class="qseg" data-v="${k}">${opts.map(([val, n]) => `<button type="button" data-val="${val}" class="${cur === val ? 'on' : ''}">${n}</button>`).join('')}</div>`;
   const sw = (k, on, n) => `<label class="qline"><span>${n}</span><span class="qsw"><input type="checkbox" data-vs="${k}"${on ? ' checked' : ''}><i></i></span></label>`;
   const anyCov = cams().some(c => c.cov);
   v.innerHTML = `<div class="vhead"><b class="vt">มุมมอง</b><button type="button" class="qx" data-vclose aria-label="ปิด" title="ปิด"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <small class="vl">ธีมแปลน</small>${seg('theme', [['soft', 'Soft'], ['night', 'Night']], S.theme)}
     <small class="vl">ป้ายชื่อ</small>${seg('labels', [['short', 'ย่อ'], ['full', 'เต็ม'], ['off', 'ซ่อน']], S.labelMode || 'short')}
-    ${sw('grid', S.grid !== false, 'ตาราง')}${sw('cov', anyCov, 'Coverage ทุกกล้อง')}${sw('lock', !!S.autoLock, 'ล็อกผนังเมื่อปิดห้อง')}`;
+    <small class="vl">ความแรงแสงไฟทั้งหมด <b data-vgo>${S.proj.gain ?? 100}%</b></small><input class="qd" type="range" min="10" max="200" step="5" value="${S.proj.gain ?? 100}" data-vgain aria-label="ความแรงแสงไฟทั้งหมด">
+    ${sw('grid', S.grid !== false, 'ตาราง')}${sw('cov', anyCov, 'Coverage ทุกกล้อง')}${sw('lock', !!S.autoLock, 'ล็อกผนังเมื่อปิดห้อง')}
+    <button type="button" class="qline vsky" data-vsky><span>ดวงอาทิตย์ / ดวงจันทร์</span><span class="vgo">${skyOf(S.scene).on ? skyOf(S.scene).time : 'ปิด'} ›</span></button>`;
   const b = $('#btnView').getBoundingClientRect(), W = innerWidth, H = innerHeight;
   v.style.visibility = 'hidden'; v.hidden = false;
   const vw = v.offsetWidth, vh = v.offsetHeight;
   let x = W - vw - 8, y = b.bottom + 8;
   v.style.maxHeight = (H - y - 8) + 'px';
   v.style.left = Math.round(Math.max(8, Math.min(W - vw - 8, x))) + 'px'; v.style.top = Math.round(y) + 'px'; v.style.visibility = '';
+  const vg = $('[data-vgain]', v);
+  vg.oninput = () => { S.proj.gain = +vg.value; $('[data-vgo]', v).textContent = vg.value + '%'; save(); render(); };
   v.onclick = e => {
     if (e.target.closest('[data-vclose]')) return v.remove();
+    if (e.target.closest('[data-vsky]')) return openSky();
     const bt = e.target.closest('[data-val]'); if (!bt) return;
     const k = bt.parentNode.dataset.v, val = bt.dataset.val;
     if (k === 'theme') { S.theme = val; applyTheme(val); try { localStorage.setItem('dpTheme', val); } catch (_) { } }
@@ -852,7 +988,90 @@ function toggleView(force) {
     render();
   });
 }
-document.addEventListener('pointerdown', e => { const v = $('#vpop'); if (v && !v.contains(e.target) && !e.target.closest('#btnView')) v.remove(); }, true);
+document.addEventListener('pointerdown', e => { const v = $('#vpop'); if (v && !v.contains(e.target) && !e.target.closest('#btnView,[data-sky],[data-qa="sky"]')) v.remove(); }, true);
+// ---------- sky popover: date, time, place, which way is north ----------
+function skyDial(sc, size) {
+  const s = skyOf(sc), st = skyState({ ...sc, sky: { ...s, on: true } }), day = sunDay(s), R = size / 2 - 16, C = size / 2;
+  const P = (az, alt) => { const a = rad(planAng(s, az)), r = R * (alt > 0 ? .2 + .8 * (1 - alt / 90) : 1); return [C + Math.cos(a) * r, C + Math.sin(a) * r]; };
+  const c = cityOf(s), tz = tzOff(c, s.date);
+  const path = day.path.filter(q => q[1] > 0).map(([m]) => { const b = sunPos(jdOf(s.date, m, tz), c[2], c[3]); return P(b.az, b.alt); });
+  let g = `<circle cx="${C}" cy="${C}" r="${R}" fill="#E8E9EC" stroke="#c9cbd0" stroke-width="1.5"/><circle cx="${C}" cy="${C}" r="${R * .6}" fill="none" stroke="#d6d8dc" stroke-dasharray="3 4"/>`;
+  for (let a = 0; a < 360; a += 30) { const t = rad(planAng(s, a)); g += `<line x1="${C + Math.cos(t) * (R - 6)}" y1="${C + Math.sin(t) * (R - 6)}" x2="${C + Math.cos(t) * R}" y2="${C + Math.sin(t) * R}" stroke="#a9abb1" stroke-width="${a % 90 ? 1 : 2}"/>`; }
+  [['N', 0], ['E', 90], ['S', 180], ['W', 270]].forEach(([n, a]) => { const t = rad(planAng(s, a)); g += `<text x="${C + Math.cos(t) * (R + 9)}" y="${C + Math.sin(t) * (R + 9) + 4}" font-size="11" font-weight="${n === 'N' ? 800 : 600}" text-anchor="middle" fill="${n === 'N' ? '#E8590C' : '#6b6d73'}">${n}</text>`; });
+  // windows: which way each one looks out
+  for (const w of sc.plan.items.filter(i => i.type === 'window')) { const t = rad((w.rot || 0) + 180); g += `<line x1="${C + Math.cos(t) * (R - 14)}" y1="${C + Math.sin(t) * (R - 14)}" x2="${C + Math.cos(t) * (R - 2)}" y2="${C + Math.sin(t) * (R - 2)}" stroke="#2F6BFF" stroke-width="5" stroke-linecap="round"/>`; }
+  if (path.length > 1) g += `<path d="M${path.map(q => q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('L')}" fill="none" stroke="#FFB067" stroke-width="2.5" stroke-linecap="round"/>`;
+  if (st.moon.alt > 0) { const [x, y] = P(st.moon.az, st.moon.alt); g += `<circle cx="${x}" cy="${y}" r="8" fill="#c7cfe6" stroke="#7d88a8" stroke-width="1.5"/>`; }
+  { const [x, y] = P(st.sun.az, st.sun.alt), up = st.sun.alt > 0; g += `<circle cx="${x}" cy="${y}" r="9" fill="${up ? '#FF8A1F' : 'none'}" stroke="#FF8A1F" stroke-width="2"/>`; }
+  g += `<circle cx="${C}" cy="${C}" r="3" fill="#2B2B2E"/>`;
+  return `<svg class="skydial" data-dial viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="ทิศดวงอาทิตย์และดวงจันทร์ เทียบกับแปลน">${g}</svg>`;
+}
+function skyInfo(sc) {
+  const s = skyOf(sc), st = skyState({ ...sc, sky: { ...s, on: true } }), d = sunDay(s);
+  const sunT = st.sun.alt > 0 ? `☀︎ แดดมาจากทิศ${dirName(st.sun.az)} ${Math.round(st.sun.az)}° · สูง ${Math.round(st.sun.alt)}°` : st.sun.alt > -6 ? '☀︎ พระอาทิตย์อยู่ใต้ขอบฟ้า · ช่วงแสงฟ้า' : '☀︎ กลางคืน';
+  const moonT = `☾ ${st.moon.waxing ? 'ข้างขึ้น' : 'ข้างแรม'} สว่าง ${Math.round(st.moon.illum * 100)}%` + (st.moon.alt > 0 ? ` · ทิศ${dirName(st.moon.az)} สูง ${Math.round(st.moon.alt)}°` : ' · ยังไม่ขึ้น');
+  const tt = [d.rise != null && 'ขึ้น ' + min2hm(d.rise), d.set != null && 'ตก ' + min2hm(d.set), d.gold != null && 'Golden ' + min2hm(d.gold), d.blue != null && 'Blue ' + min2hm(d.blue)].filter(Boolean).join(' · ');
+  return `<b>${sunT}</b><span>${moonT}</span><span>${tt}</span>`;
+}
+function openSky() {
+  const sc = S.scene; if (!sc) return;
+  let v = $('#vpop');
+  if (!v) { v = document.createElement('div'); v.id = 'vpop'; v.setAttribute('role', 'dialog'); document.body.appendChild(v); }
+  v.classList.add('sky');
+  const s = skyOf(sc), d = sunDay(s);
+  const chip = (m, n) => m == null ? '' : `<button type="button" data-skt="${Math.round(m)}">${n}</button>`;
+  v.innerHTML = `<div class="vhead"><b class="vt">แสงธรรมชาติ</b><button type="button" class="qx" data-vclose aria-label="ปิด" title="ปิด"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <label class="qline"><span>แดด / แสงจันทร์เข้าหน้าต่าง</span><span class="qsw"><input type="checkbox" data-sk="on"${s.on ? ' checked' : ''}><i></i></span></label>
+    <div class="skywrap">${skyDial(sc, 188)}</div>
+    <small class="vl skyhint">ลากวงกลมเพื่อหมุนทิศเหนือให้ตรงกับห้องจริง · ขีดฟ้า = หน้าต่าง</small>
+    <div class="skyinfo">${skyInfo(sc)}</div>
+    <small class="vl">เวลา <b data-sko="time">${s.time}</b></small>
+    <input class="qd skyt" type="range" min="0" max="1435" step="5" value="${hm2min(s.time)}" data-sk="time" aria-label="เวลา">
+    <div class="skychips">${chip(d.rise, 'ขึ้น')}${chip(720, 'เที่ยง')}${chip(d.gold, 'Golden')}${chip(d.set, 'ตก')}${chip(d.blue, 'Blue')}</div>
+    <div class="skyrow"><label><small class="vl">วันที่</small><input type="date" value="${s.date}" data-sk="date"></label><label><small class="vl">เมือง</small><select data-sk="city">${CITIES.map(c => `<option value="${c[0]}"${c[0] === s.city ? ' selected' : ''}>${c[1]}</option>`).join('')}</select></label></div>
+    <small class="vl">ทิศเหนือของแปลน <b data-sko="north">${s.north || 0}°</b></small>
+    <input class="qd" type="range" min="0" max="355" step="5" value="${s.north || 0}" data-sk="north" aria-label="ทิศเหนือของแปลน">
+    <small class="vl">ความแรงแดด / แสงจันทร์ <b data-sko="gain">${s.gain ?? 100}%</b></small>
+    <input class="qd" type="range" min="0" max="200" step="5" value="${s.gain ?? 100}" data-sk="gain" aria-label="ความแรงแดด">`;
+  const b = $('#btnView').getBoundingClientRect(), W = innerWidth, H = innerHeight;
+  v.hidden = false;
+  const vw = v.offsetWidth, y = b.bottom + 8;
+  v.onclick = e => { if (e.target.closest('[data-vclose]')) v.remove(); };
+  v.style.maxHeight = (H - y - 8) + 'px';
+  v.style.left = Math.round(Math.max(8, W - vw - 8)) + 'px'; v.style.top = Math.round(y) + 'px';
+  const refresh = (full) => {
+    const sk = skyOf(sc);
+    $('.skywrap', v).innerHTML = skyDial(sc, 188); $('.skyinfo', v).innerHTML = skyInfo(sc);
+    $('[data-sko="time"]', v).textContent = sk.time; $('[data-sko="north"]', v).textContent = (sk.north || 0) + '°'; $('[data-sko="gain"]', v).textContent = (sk.gain ?? 100) + '%';
+    if (full) openSky(); else { save(); render(); }
+  };
+  let snapped = false; const once = () => { if (!snapped) { snap(); snapped = true; } };
+  $$('[data-sk]', v).forEach(el => {
+    const k = el.dataset.sk;
+    el.addEventListener(k === 'time' || k === 'north' || k === 'gain' ? 'input' : 'change', () => {
+      once(); const sk = ensureSky(sc);
+      if (k === 'on') sk.on = el.checked;
+      else if (k === 'time') sk.time = min2hm(+el.value);
+      else if (k === 'north' || k === 'gain') sk[k] = +el.value;
+      else sk[k] = el.value;
+      if (k === 'date' || k === 'city') { save(); render(); return refresh(true); }
+      refresh(false);
+    });
+    el.addEventListener('change', () => { snapped = false; });
+  });
+  $$('[data-skt]', v).forEach(bt => bt.onclick = () => { snap(); const sk = ensureSky(sc); sk.time = min2hm(+bt.dataset.skt); sk.on = true; save(); render(); openSky(); });
+  // drag the dial to turn north
+  const wrap = $('.skywrap', v);
+  wrap.onpointerdown = e => {
+    const r = wrap.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const a0 = deg(Math.atan2(e.clientY - cy, e.clientX - cx)), n0 = skyOf(sc).north || 0;
+    snap(); wrap.setPointerCapture?.(e.pointerId); e.preventDefault();
+    const mv = ev => { const a = deg(Math.atan2(ev.clientY - cy, ev.clientX - cx)); const sk = ensureSky(sc); sk.north = ((Math.round((n0 + a - a0) / 5) * 5) % 360 + 360) % 360; const nr = $('[data-sk="north"]', v); if (nr) nr.value = sk.north; refresh(false); };
+    const up = () => { wrap.removeEventListener('pointermove', mv); wrap.removeEventListener('pointerup', up); wrap.removeEventListener('pointercancel', up); };
+    wrap.addEventListener('pointermove', mv); wrap.addEventListener('pointerup', up); wrap.addEventListener('pointercancel', up);
+  };
+}
+
 $('#btnView').onclick = () => toggleView();
 const toolSVG = id => id === 'color' ? `<span class="dot" style="background:${S.pen}"></span>` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[id]}</svg>`;
 function renderTools() {
@@ -1038,6 +1257,7 @@ svg.addEventListener('pointerdown', e => {
   const tool = S.tool;
   if (spaceDown || e.button === 1) { op = { kind: 'pan', v: { ...S.view }, ...start }; return; }
   if (TOOL_LAYER[tool] && !layerGate(TOOL_LAYER[tool])) { op = { kind: 'pan', v: { ...S.view }, ...start }; return; }
+  if (t.closest('[data-sky]')) { openSky(); return; }
   if (tool === 'select') {
     const h = t.closest('[data-handle]'), g = t.closest('[data-id]'), wl = t.closest('[data-wall]'), dr = t.closest('[data-draw]');
     if (h) {
@@ -1269,7 +1489,8 @@ function renderQuick() {
     h = head(ICQ.bulb, lightColor(it), it.label || def.name, it.model || def.name, `<label class="qsw" title="เปิด / ปิด"><input type="checkbox" data-q="on"${it.off ? '' : ' checked'} aria-label="เปิดไฟ"><i></i></label>`)
       + `<div class="qbig"><span data-qo="k">${kv}</span>${it.mode === 'rgb' ? '' : '<small>K</small>'}<span class="sp"></span><em data-qo="dim">${it.dim ?? 100}%</em></div>`
       + (it.mode === 'bicolor' ? `<input class="qk" type="range" min="2700" max="6500" step="100" value="${it.k}" data-q="k" aria-label="อุณหภูมิสี">` : it.mode === 'rgb' ? `<input class="qcol" type="color" value="${it.color || '#ff7a1a'}" data-q="color" aria-label="สี">` : '')
-      + `<input class="qd" type="range" min="0" max="100" value="${it.dim ?? 100}" data-q="dim" aria-label="Dimmer">`
+      + `<small class="qlab">ความแรงแสง</small><input class="qd" type="range" min="0" max="100" value="${it.dim ?? 100}" data-q="dim" aria-label="ความแรงแสง (Dimmer)">`
+      + `<div class="qchips qdims">${[10, 25, 50, 75, 100].map(v => `<button type="button" data-qdim="${v}" class="${(it.dim ?? 100) === v ? 'on' : ''}">${v}%</button>`).join('')}</div>`
       + `<div class="qrow">${qbtn('gel', ICQ.gel, 'เจล: ' + (it.gel || '—'), it.gel && it.gel !== '—')}${it.beam < 359 ? qbtn('beam', ICQ.beam, 'มุมลำแสง ' + it.beam + '°') : ''}${qbtn('aim', ICQ.aim, it.aim ? 'เลิกเล็ง' : 'เล็งไปที่คนใกล้สุด', !!it.aim)}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`
       + `<div class="qrow">${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}</div>`;
   } else if (it.type === 'camera') {
@@ -1279,6 +1500,19 @@ function renderQuick() {
       + `<div class="qchips">${[18, 24, 35, 50, 85, 135].map(l => `<button type="button" data-ql="${l}" class="${+it.lens === l ? 'on' : ''}">${l}</button>`).join('')}</div>`
       + `<div class="qrow">${qbtn('aim', ICQ.aim, it.aim ? 'เลิกเล็ง' : 'เล็งไปที่คนใกล้สุด', !!it.aim)}${qbtn('shot', 'M12 5v14M5 12h14', 'เพิ่มช็อตจากกล้องนี้')}${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`
       + `<div class="qrow">${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}</div>`;
+  } else if (it.type === 'window') {
+    const st = skyState(S.scene), on = it.sun !== false, fol = it.follow !== false;
+    let msg = 'ปิดแสงธรรมชาติอยู่ · ตั้งดวงอาทิตย์เพื่อให้แสงตามแดด';
+    if (st) {
+      const b = st.body, th = b ? rad(planAng(st.s, b.az)) : 0, r = rad(it.rot || 0), faces = b && b.alt > .5 && (Math.cos(th) * -Math.cos(r) + Math.sin(th) * -Math.sin(r)) > .06;
+      msg = !b ? (st.sun.alt > -8 ? 'ช่วงแสงฟ้า · แสงนุ่มสีฟ้า ไม่มีแดดตรง' : 'กลางคืน · ไม่มีแสงจันทร์') : faces ? (b.kind === 'sun' ? 'แดดส่องเข้าหน้าต่างนี้ · ' : 'แสงจันทร์ส่องเข้า · ') + skyOf(S.scene).time : (b.kind === 'sun' ? 'แดดไม่ส่องตรงเข้าหน้าต่างนี้ · มีแต่แสงฟ้า' : 'แสงจันทร์ไม่เข้าทางนี้');
+    }
+    h = head(ICQ.box, '#2F6BFF', itemName(it), 'หน้าต่าง', `<label class="qsw" title="แสงจากหน้าต่าง"><input type="checkbox" data-qw="sun"${on ? ' checked' : ''} aria-label="แสงจากหน้าต่าง"><i></i></label>`)
+      + `<p class="qmsg">${msg}</p>`
+      + `<label class="qline"><span>สีและทิศตามดวงอาทิตย์</span><span class="qsw"><input type="checkbox" data-qw="follow"${fol ? ' checked' : ''}><i></i></span></label>`
+      + `<small class="qlab">ความแรงแสง <b data-qo="dim">${it.dim ?? 100}%</b></small><input class="qd" type="range" min="0" max="100" value="${it.dim ?? 100}" data-q="dim" aria-label="ความแรงแสงจากหน้าต่าง">`
+      + `<div class="qseg" role="group" aria-label="ม่าน">${[['100', 'เปิดโล่ง'], ['50', 'ม่านบาง'], ['15', 'ม่านทึบ']].map(([v, n]) => `<button type="button" data-qdim="${v}" class="${(it.dim ?? 100) === +v ? 'on' : ''}">${n}</button>`).join('')}</div>`
+      + `<div class="qrow">${qbtn('sky', 'M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4M12 8a4 4 0 100 8 4 4 0 000-8z', 'ดวงอาทิตย์ / ดวงจันทร์')}${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`;
   } else if (it.cat === 'person') {
     h = head(ICQ.person, it.color === '#FFFFFF' ? '#2B2B2E' : it.color, it.label || 'คน', def.name)
       + `<div class="swgrid">${PERSON_COLORS.map(c => `<button type="button" data-qc="${c}" class="${c === it.color ? 'on' : ''}" style="background:${c}" aria-label="สี ${c}"></button>`).join('')}</div>` + tail;
@@ -1314,6 +1548,8 @@ function renderQuick() {
     });
   });
   $$('[data-ql]', q).forEach(b => b.onclick = () => { snap(); it.lens = +b.dataset.ql; save(); render(); renderQuick(); });
+  $$('[data-qdim]', q).forEach(b => b.onclick = () => { snap(); it.dim = +b.dataset.qdim; save(); render(); renderQuick(); });
+  $$('[data-qw]', q).forEach(el => el.onchange = () => { snap(); it[el.dataset.qw] = el.checked; save(); render(); renderQuick(); });
   $$('[data-qc]', q).forEach(b => b.onclick = () => { snap(); it.color = b.dataset.qc; save(); render(); renderQuick(); });
   $$('[data-qs]', q).forEach(b => b.onclick = () => { snap(); it.size = b.dataset.qs; save(); render(); renderQuick(); });
   const qc = $('[data-qclose]', q); if (qc) qc.onclick = () => selectThing(null);
@@ -1323,6 +1559,7 @@ function renderQuick() {
     if (a === 'dup') return duplicateSel();
     if (a === 'more') { S.fullInspect = true; renderQuick(); renderPanel(); openPanel(); return; }
     if (a === 'shot') return addShot(it.id);
+    if (a === 'sky') return openSky();
     if (a === 'lock') { it.lock = true; save(); toast('ล็อกแล้ว · ปลดได้ที่แท็บเลเยอร์'); return selectThing(null); }
     snap();
     if (a === 'rot') { it.rot = normDeg((it.rot || 0) + 90); delete it.aim; }
@@ -1521,7 +1758,7 @@ function inspectorFields(it) {
     if (it.mode === 'bicolor') base.push({ k: 'k', label: 'อุณหภูมิสี', type: 'range', min: 2700, max: 6500, step: 100, unit: 'K', chips: true });
     if (it.mode === 'rgb') base.push({ row: [{ k: 'color', label: 'สี', type: 'color' }, { k: 'k', label: 'หรือ CCT (K)', type: 'number' }] });
     base.push(
-      { k: 'dim', label: 'Dimmer', type: 'range', min: 0, max: 100, unit: '%' },
+      { k: 'dim', label: 'ความแรงแสง (Dimmer)', type: 'range', min: 0, max: 100, unit: '%' },
       { row: [{ k: 'gel', label: 'เจล', type: 'select', opts: GELS.map(g => g[0]) }, { k: 'mod', label: 'Modifier', type: 'select', opts: MODIFIERS }] },
       { row: [{ k: 'beam', label: 'มุมลำแสง', type: 'range', min: 10, max: 360, step: 5, unit: '°' }, { k: 'reach', label: 'ระยะแสง', type: 'range', min: .5, max: 15, step: .5, unit: 'm' }] },
     );
@@ -1543,7 +1780,7 @@ function inspectorFields(it) {
   } else if (it.cat === 'person') {
     base.push({ k: 'label', label: 'ชื่อ / บทบาท', ph: 'เช่น แขกรับเชิญ, Director' }, { k: 'color', label: 'สี', type: 'swatch', opts: PERSON_COLORS });
   } else if (it.type === 'window') {
-    base.push({ k: 'label', label: 'ชื่อ', ph: 'เช่น หน้าต่างทิศตะวันตก' }, { k: 'sun', label: 'แสดงแสงที่เข้ามาจากหน้าต่าง', type: 'check' }, { k: 'k', label: 'อุณหภูมิแสง', type: 'range', min: 2700, max: 7500, step: 100, unit: 'K', chips: true }, { row: [{ k: 'beam', label: 'มุมแสง', type: 'range', min: 30, max: 180, step: 5, unit: '°' }, { k: 'reach', label: 'ระยะ', type: 'range', min: 1, max: 10, step: .5, unit: 'm' }] });
+    base.push({ k: 'label', label: 'ชื่อ', ph: 'เช่น หน้าต่างทิศตะวันตก' }, { k: 'sun', label: 'แสดงแสงที่เข้ามาจากหน้าต่าง', type: 'check' }, { k: 'follow', label: 'สีและทิศตามดวงอาทิตย์ / ดวงจันทร์ (ตั้งที่ ซีน › แสงธรรมชาติ)', type: 'check' }, { k: 'dim', label: 'ความแรงแสง (ม่าน / ฟิล์ม)', type: 'range', min: 0, max: 100, unit: '%' }, { row: [{ k: 'sill', label: 'ขอบล่างจากพื้น', type: 'number', unit: 'm', step: .1 }, { k: 'head', label: 'ขอบบนจากพื้น', type: 'number', unit: 'm', step: .1 }] }, { k: 'k', label: 'อุณหภูมิแสง (เมื่อไม่ตามดวงอาทิตย์)', type: 'range', min: 2700, max: 7500, step: 100, unit: 'K', chips: true }, { row: [{ k: 'beam', label: 'มุมแสง', type: 'range', min: 30, max: 180, step: 5, unit: '°' }, { k: 'reach', label: 'ระยะ', type: 'range', min: 1, max: 10, step: .5, unit: 'm' }] });
   } else {
     base.push({ k: 'label', label: 'ชื่อ / ป้าย', ph: 'แสดงบนแปลน (ถ้าใส่)' });
   }
@@ -1718,6 +1955,8 @@ function renderSceneTab() {
     <div class="grid2" style="grid-template-columns:90px 1fr">${fieldHTML({ k: 'number', label: 'ซีนที่' }, sc.number)}${fieldHTML({ k: 'name', label: 'ชื่อซีน' }, sc.name)}</div>
     <div class="grid2">${fieldHTML({ k: 'location', label: 'โลเคชัน / ห้อง', ph: 'เช่น บ้าน · ห้องนั่งเล่น' }, sc.location)}${fieldHTML({ k: 'time', label: 'ช่วงเวลา', type: 'select', opts: TIMES }, sc.time)}</div>
     ${fieldHTML({ k: 'notes', label: 'โน้ตซีน', type: 'textarea', ph: 'โทนภาพ, mood, สิ่งที่ทีมต้องรู้' }, sc.notes)}
+    <h4>แสงธรรมชาติ</h4>
+    <div class="acts"><button class="btn sm" id="sSky">☀︎ ดวงอาทิตย์ / ดวงจันทร์</button><span class="muted" style="font-size:13px;align-self:center">${skyOf(sc).on ? esc(cityOf(skyOf(sc))[1] + ' · ' + skyOf(sc).date + ' · ' + skyOf(sc).time) : 'ปิดอยู่'}</span></div>
     <h4>แปลนห้อง</h4>
     <div class="acts"><button class="btn sm" id="sRoom">สร้างห้อง / นำเข้าแปลน</button>${bg ? '<button class="btn sm" id="sCalib">ตั้งสเกลภาพ</button><button class="btn sm danger" id="sBgDel">ลบภาพพื้นหลัง</button>' : ''}</div>
     ${bg ? `<div style="margin-top:10px">${fieldHTML({ k: 'op', label: 'ความชัดภาพพื้นหลัง', type: 'range', min: .1, max: 1, step: .05 }, bg.op ?? .6)}</div>` : ''}
@@ -1726,7 +1965,8 @@ function renderSceneTab() {
     <label class="fld"><span>รูปแบบผนัง</span><select id="sWall"><option value="solid">เส้นทึบ</option><option value="block"${S.proj.wallStyle === 'block' ? ' selected' : ''}>บล็อก (แบบ diagram DP)</option></select></label>
     <h4>ซีน</h4>
     <div class="acts"><button class="btn sm" id="sDup">ทำซ้ำซีนนี้ (คัดลอกแปลน)</button><button class="btn sm danger" id="sDel">ลบซีน</button></div>`;
-  bindFields(pbody, sc, k => { if (k === 'name' || k === 'number') updateTitle(); });
+  bindFields(pbody, sc, k => { if (k === 'name' || k === 'number') updateTitle(); if (k === 'time' && TIME_PRESET[sc.time]) { const sk = ensureSky(sc); sk.time = TIME_PRESET[sc.time]; if (sc.time === 'ในสตูดิโอ') sk.on = false; render(); renderPanel(); } });
+  $('#sSky').onclick = () => { const sk = ensureSky(sc); if (!sc.plan.items.some(i => i.type === 'window')) toast('ใส่หน้าต่างบนผนังก่อน แสงจะเข้าทางหน้าต่าง'); sk.on = true; save(); render(); openSky(); };
   if (bg) {
     const opEl = $('[data-k="op"]', pbody);
     opEl.oninput = () => { sc.plan.bg.op = +opEl.value; $('[data-out="op"]', pbody).textContent = opEl.value; save(); render(); };
@@ -2121,6 +2361,7 @@ function demoProject() {
   W([-3, -2.5], [3, -2.5]); W([3, -2.5], [3, 2.5]); W([3, 2.5], [-3, 2.5]); W([-3, 2.5], [-3, -2.5]);
   const add = (t, x, y, rot, ex = {}) => { const it = makeItem(t, x, y, ex); it.rot = rot; sc.plan.items.push(it); return it; };
   add('window', .6, -2.5, 90, { label: 'หน้าต่างบานใหญ่', reach: 3.6 });
+  sc.sky = { on: true, north: 135, city: 'bkk', date: todayISO(), time: '15:30', gain: 100 };
   add('door', -3, 1.5, 0);
   add('armchair', -.75, 0, 0); add('armchair', .75, 0, 180);
   add('talent', -.75, 0, 0, { label: 'ผู้สัมภาษณ์', color: '#2f7cf6' });
