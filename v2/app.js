@@ -826,7 +826,7 @@ function toggleView(force) {
   const seg = (k, opts, cur) => `<div class="qseg" data-v="${k}">${opts.map(([val, n]) => `<button type="button" data-val="${val}" class="${cur === val ? 'on' : ''}">${n}</button>`).join('')}</div>`;
   const sw = (k, on, n) => `<label class="qline"><span>${n}</span><span class="qsw"><input type="checkbox" data-vs="${k}"${on ? ' checked' : ''}><i></i></span></label>`;
   const anyCov = cams().some(c => c.cov);
-  v.innerHTML = `<b class="vt">มุมมอง</b>
+  v.innerHTML = `<div class="vhead"><b class="vt">มุมมอง</b><button type="button" class="qx" data-vclose aria-label="ปิด" title="ปิด"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <small class="vl">ธีมแปลน</small>${seg('theme', [['soft', 'Soft'], ['night', 'Night']], S.theme)}
     <small class="vl">ป้ายชื่อ</small>${seg('labels', [['short', 'ย่อ'], ['full', 'เต็ม'], ['off', 'ซ่อน']], S.labelMode || 'short')}
     ${sw('grid', S.grid !== false, 'ตาราง')}${sw('cov', anyCov, 'Coverage ทุกกล้อง')}${sw('lock', !!S.autoLock, 'ล็อกผนังเมื่อปิดห้อง')}`;
@@ -837,6 +837,7 @@ function toggleView(force) {
   v.style.maxHeight = (H - y - 8) + 'px';
   v.style.left = Math.round(Math.max(8, Math.min(W - vw - 8, x))) + 'px'; v.style.top = Math.round(y) + 'px'; v.style.visibility = '';
   v.onclick = e => {
+    if (e.target.closest('[data-vclose]')) return v.remove();
     const bt = e.target.closest('[data-val]'); if (!bt) return;
     const k = bt.parentNode.dataset.v, val = bt.dataset.val;
     if (k === 'theme') { S.theme = val; applyTheme(val); try { localStorage.setItem('dpTheme', val); } catch (_) { } }
@@ -910,7 +911,8 @@ function fitTools() {
   if (t.scrollHeight > stage.clientHeight - 20) t.classList.add('two');
   setW();
 }
-new ResizeObserver(() => fitTools()).observe(document.querySelector('#stage'));
+let lastStage = '';
+new ResizeObserver(() => { fitTools(); const k = stage.clientWidth + 'x' + stage.clientHeight; if (Math.abs(stage.clientWidth - (+lastStage.split('x')[0] || 0)) > 40) S.qpos = null; lastStage = k; }).observe(document.querySelector('#stage'));
 $('#tools').addEventListener('click', e => {
   const gb = e.target.closest('[data-group]');
   if (gb) {
@@ -998,7 +1000,7 @@ function selectThing(sel) {
   const changed = JSON.stringify(sel) !== JSON.stringify(S.sel);
   S.sel = sel;
   if (changed) {
-    S.qpos = null; S.qpanFor = null;
+    S.qpanFor = null;
     if (!sel) S.fullInspect = false;
     if (sel && quickMode() && sel.t !== 'item') S.fullInspect = true;
     renderPanel();
@@ -1259,7 +1261,7 @@ function renderQuick() {
   const q = $('#qpop'), it = S.sel?.t === 'item' && quickMode() && !S.fullInspect && !(overlayPanel() && !panel.classList.contains('min')) ? findSel() : null;
   if (!it) { q.hidden = true; return; }
   const def = LIBMAP[it.type];
-  const head = (ico, color, title, sub, extra = '') => `<div class="qhead" data-qdrag><span class="qico" style="color:${color}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ico}"/></svg></span><div class="qt"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${extra}</div>`;
+  const head = (ico, color, title, sub, extra = '') => `<span class="qgrab" data-qdrag aria-hidden="true"></span><div class="qhead" data-qdrag><span class="qico" style="color:${color}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ico}"/></svg></span><div class="qt"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${extra}<button type="button" class="qx" data-qclose aria-label="ปิด" title="ปิด"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>`;
   const tail = `<div class="qrow">${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`;
   let h = '';
   if (it.cat === 'light') {
@@ -1314,6 +1316,7 @@ function renderQuick() {
   $$('[data-ql]', q).forEach(b => b.onclick = () => { snap(); it.lens = +b.dataset.ql; save(); render(); renderQuick(); });
   $$('[data-qc]', q).forEach(b => b.onclick = () => { snap(); it.color = b.dataset.qc; save(); render(); renderQuick(); });
   $$('[data-qs]', q).forEach(b => b.onclick = () => { snap(); it.size = b.dataset.qs; save(); render(); renderQuick(); });
+  const qc = $('[data-qclose]', q); if (qc) qc.onclick = () => selectThing(null);
   $$('[data-qa]', q).forEach(b => b.onclick = () => {
     const a = b.dataset.qa;
     if (a === 'del') return deleteSel();
@@ -1333,6 +1336,18 @@ function renderQuick() {
   });
   placeQuick();
 }
+// slide the plan (once per selection) when the popover would hide the item it edits
+function keepVisible(q, it, minX, W) {
+  if (S.qpanFor === it.id) return;
+  S.qpanFor = it.id;
+  const qx = q.offsetLeft, qy = q.offsetTop, w = q.offsetWidth, h = q.offsetHeight;
+  const sx = S.view.x + it.x * S.view.z, sy = S.view.y + it.y * S.view.z, r = itemR(it) * S.view.z + 12;
+  if (sx + r > qx && sx - r < qx + w && sy + r > qy && sy - r < qy + h) {
+    const leftFree = qx - minX, rightFree = W - (qx + w);
+    const tx = leftFree >= rightFree ? minX + leftFree / 2 : qx + w + rightFree / 2;
+    S.view.x += tx - sx; render();
+  }
+}
 function placeQuick() {
   const q = $('#qpop'); if (!q || q.hidden) return;
   const it = findSel(); if (!it) { q.hidden = true; return; }
@@ -1345,9 +1360,16 @@ function placeQuick() {
     y = sy - h / 2;
   }
   const tl = $('#tools'), minX = (isFloat() || overlayPanel()) && !document.documentElement.matches('.lay-short') ? tl.offsetLeft + tl.offsetWidth + 10 : 10;
+  if (S.qpos) {
+    q.style.width = overlayPanel() ? Math.min(272, W - 16) + 'px' : '';
+    q.style.left = clamp(S.qpos[0], 6, Math.max(6, W - q.offsetWidth - 6)) + 'px';
+    q.style.top = clamp(S.qpos[1], 6, Math.max(6, H - Math.min(q.offsetHeight, 60) - 6)) + 'px';
+    keepVisible(q, it, minX, W);
+    return;
+  }
   if (overlayPanel()) {
     // phone upright: dock above the tab bar, right of the toolbar
-    q.style.width = Math.min(300, W - minX - 10) + 'px';
+    q.style.width = Math.min(272, W - minX - 10) + 'px';
     q.style.left = minX + 'px';
     const top = Math.max(10, H - panel.offsetHeight - q.offsetHeight - 12);
     q.style.top = top + 'px';
@@ -1359,6 +1381,7 @@ function placeQuick() {
     }
     return;
   }
+  q.style.width = '';
   if (!S.qpos && (!panel.classList.contains('min') || document.documentElement.matches('.lay-short'))) {
     // keep clear of the open floating panel: try left of it, else above / below the item
     const pr = panel.getBoundingClientRect(), sr = stage.getBoundingClientRect(), pl = pr.left - sr.left, pt = pr.top - sr.top, pb = pr.bottom - sr.top;
@@ -1377,8 +1400,8 @@ function placeQuick() {
   const qx = clamp(x, minX, Math.max(minX, W - w - 10)), qy = clamp(y, 10, Math.max(10, H - h - bottomGap));
   q.style.left = qx + 'px';
   q.style.top = qy + 'px';
-  if (!S.qpos && S.qpanFor !== it.id) {
-    S.qpanFor = it.id;
+  keepVisible(q, it, minX, W);
+  if (false) {
     const sx = S.view.x + it.x * S.view.z, sy = S.view.y + it.y * S.view.z, r = itemR(it) * S.view.z + 12;
     if (sx + r > qx && sx - r < qx + w && sy + r > qy && sy - r < qy + h) {
       // slide the plan so the item sits in the free strip beside the popover
@@ -1410,6 +1433,14 @@ dragBy($('#panel'), '.grab', ([x, y]) => {
 
 // ---------- panel ----------
 const panel = $('#panel'), pbody = $('.pbody');
+{
+  const pc = document.createElement('button');
+  pc.type = 'button'; pc.className = 'pclose'; pc.setAttribute('aria-label', 'ย่อแผง'); pc.title = 'ย่อแผง';
+  pc.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+  pc.onclick = () => { panel.classList.add('min'); if (S.fullInspect) S.fullInspect = false; renderPanel(); renderQuick(); render(); };
+  panel.insertBefore(pc, pbody);
+  new ResizeObserver(() => panel.style.setProperty('--ptabsH', $('.ptabs').offsetHeight + 'px')).observe($('.ptabs'));
+}
 new ResizeObserver(() => { document.documentElement.style.setProperty('--panelH', panel.offsetHeight + 'px'); closeFly(); }).observe(panel);
 function openPanel() { panel.classList.remove('min'); }
 $('.ptabs').addEventListener('click', e => {

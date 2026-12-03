@@ -12,7 +12,16 @@ const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 const normDeg = d => ((d % 360) + 360) % 360;
 const clone = o => JSON.parse(JSON.stringify(o));
 const FONT = `Anuphan, 'IBM Plex Sans Thai', Thonburi, 'Noto Sans Thai', system-ui, sans-serif`;
-const PAPER = '#F1F2F4', INK = '#2B2B2E', SETF = '#ebe7df', SETS = '#4a4a50';
+let PAPER = '#F1F2F4', INK = '#2B2B2E', SETF = '#ebe7df', SETS = '#4a4a50', GRIDm = '#e9e5dc', GRIDM = '#dcd7cb', DIMC = '#55524b';
+const THEMES = {
+  soft: { PAPER: '#F1F2F4', INK: '#2B2B2E', SETF: '#ebe7df', SETS: '#4a4a50', GRIDm: '#e6e7ea', GRIDM: '#d6d8dd', DIMC: '#55524b' },
+  night: { PAPER: '#111317', INK: '#E9EAEE', SETF: '#23262c', SETS: '#b9bcc4', GRIDm: '#1d2026', GRIDM: '#2a2e36', DIMC: '#c9ccd3' },
+};
+function applyTheme(t) {
+  const T = THEMES[t] || THEMES.soft;
+  ({ PAPER, INK, SETF, SETS, GRIDm, GRIDM, DIMC } = T);
+  document.documentElement.classList.toggle('night', t === 'night');
+}
 const CAM_COLORS = ['#e5484d', '#2f7cf6', '#30a46c', '#8e4ec6', '#f76b15', '#0894b3'];
 const PEN_COLORS = ['#e5484d', '#2f7cf6', '#1c1c1f', '#f5a524', '#30a46c'];
 const PERSON_COLORS = ['#FF7A1A', '#2F6BFF', '#2B2B2E', '#FFFFFF', '#F5C400', '#22B07D', '#E5484D', '#8E6BE8', '#00A3C4', '#FF5FA2', '#8B5E3C', '#7A8B99'];
@@ -295,11 +304,11 @@ function setLayer(p, k, f, v) {
 }
 // what the canvas & exports should draw: hidden layers / items left out
 function visiblePlan(p) {
-  if (!p.layers && !p.items.some(i => i.hide) && !p.draws.some(d => d.hide)) return p;
+  if (!p.layers && !p.items.some(i => i.hide) && !p.draws.some(d => d.hide) && !p.walls.some(w => w.hide)) return p;
   const v = Object.create(Object.getPrototypeOf(p));
   Object.assign(v, p);
   v.items = p.items.filter(it => !itemHidden(p, it));
-  v.walls = lyr(p, 'room').hide ? [] : p.walls;
+  v.walls = lyr(p, 'room').hide ? [] : p.walls.filter(w => !w.hide);
   v.draws = p.draws.filter(d => !drawHidden(p, d));
   if (lyr(p, 'bg').hide) v.bg = null;
   return v;
@@ -312,6 +321,9 @@ function layerGate(k, quiet) {
   if (L.hide) { setLayer(p, k, 'hide', false); if (S.tab === 'layers') renderPanel(); }
   return true;
 }
+S.autoLock = true;
+try { S.theme = localStorage.getItem('dpTheme') || 'night'; } catch (_) { S.theme = 'night'; }
+applyTheme(S.theme);
 const cams = (sc = S.scene) => sc.plan.items.filter(i => i.type === 'camera');
 const lights = (sc = S.scene) => sc.plan.items.filter(i => i.cat === 'light');
 const hfov = it => 2 * deg(Math.atan((SENSORS[it.sensor] || SENSORS.ff)[1] / (2 * Math.max(4, +it.lens || 35))));
@@ -428,6 +440,60 @@ function pill(x, y, s, size, bg, fg) {
   s = String(s); const w = s.length * size * .56 + size * 1.1, h = size * 1.7;
   return `<rect x="${(x - w / 2).toFixed(3)}" y="${(y - h / 2).toFixed(3)}" width="${w.toFixed(3)}" height="${h.toFixed(3)}" rx="${(h / 2).toFixed(3)}" fill="${bg}"/><text x="${x.toFixed(3)}" y="${(y + size * .36).toFixed(3)}" font-size="${size}" font-family="${FONT}" text-anchor="middle" fill="${fg}" font-weight="500">${esc(s)}</text>`;
 }
+const SHADOW_SET = ['cabinet', 'plant', 'armchair', 'tv', 'cstand'];
+function mixHex(a, b, t) {
+  const h = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16));
+  if (!/^#[0-9a-f]{6}$/i.test(a)) return a;
+  const A = h(a), B = h(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join('');
+}
+// people and tall props block light: a short segment across the body, facing the light
+function casterSegs(casters, L) {
+  const out = [];
+  for (const c of casters) {
+    if (c.id === L.id) continue;
+    const dx = c.x - L.x, dy = c.y - L.y, d = Math.hypot(dx, dy), rr = c.cat === 'person' ? .2 : itemR(c) * .55;
+    if (d < rr + .08) continue;
+    const nx = -dy / d * rr, ny = dx / d * rr;
+    out.push([c.x + nx, c.y + ny, c.x - nx, c.y - ny]);
+  }
+  return out;
+}
+// camera coverage: a line from each camera to every person it sees
+function coverageSVG(p, segs, px) {
+  let out = '';
+  for (const cam of p.items) {
+    if (cam.type !== 'camera' || !cam.cov) continue;
+    const half = hfov(cam) / 2, c = cam.color || CAM_COLORS[0];
+    for (const t of p.items) {
+      if (t.cat !== 'person') continue;
+      const dx = t.x - cam.x, dy = t.y - cam.y, d = Math.hypot(dx, dy);
+      let a = deg(Math.atan2(dy, dx)) - (cam.rot || 0); a = ((a + 540) % 360) - 180;
+      if (Math.abs(a) > half || d > (+cam.reach || 4) * 1.6) continue;
+      if (castRay(cam.x, cam.y, dx / d, dy / d, d, segs) < d - .05) continue;
+      out += `<line x1="${cam.x}" y1="${cam.y}" x2="${t.x}" y2="${t.y}" stroke="${c}" stroke-width="${(1.6 * px).toFixed(4)}" stroke-opacity=".9"/><circle cx="${t.x}" cy="${t.y}" r="${(itemR(t) + .06).toFixed(3)}" fill="none" stroke="${c}" stroke-width="${(1.6 * px).toFixed(4)}" stroke-opacity=".9"/>`;
+    }
+  }
+  return out;
+}
+// camera move 1 -> 2 -> 3: ghost positions with a dashed path
+function moveSVG(p, px, edit) {
+  let out = '';
+  for (const cam of p.items) {
+    if (cam.type !== 'camera' || !cam.mv || !cam.mv.length) continue;
+    const c = cam.color || CAM_COLORS[0], pts = [[cam.x, cam.y], ...cam.mv];
+    out += `<path d="M${pts.map(q => q.join(' ')).join('L')}" fill="none" stroke="${c}" stroke-width="${(2 * px).toFixed(4)}" stroke-dasharray="${8 * px} ${6 * px}" marker-end="url(#mv${c.slice(1)})"/>`;
+    out += `<marker id="mv${c.slice(1)}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`;
+    cam.mv.forEach((q, i) => {
+      out += `<g transform="translate(${q[0]} ${q[1]}) rotate(${cam.rot || 0})" opacity=".5">${SHAPES.camera(cam)}</g>`;
+      const br = 9 * px;
+      out += `<g${edit ? ` data-handle="mv:${cam.id}:${i}"` : ''}><circle cx="${q[0]}" cy="${q[1]}" r="${22 * px}" fill="transparent"/><circle cx="${q[0] + .3}" cy="${q[1] - .3}" r="${br}" fill="${c}"/>${txt(q[0] + .3, q[1] - .3 + br * .38, String(i + 2), br * 1.1, 'fill="#fff" font-weight="700"')}</g>`;
+    });
+    const br = 9 * px;
+    out += `<circle cx="${cam.x + .3}" cy="${cam.y - .3}" r="${br}" fill="${c}"/>${txt(cam.x + .3, cam.y - .3 + br * .38, '1', br * 1.1, 'fill="#fff" font-weight="700"')}`;
+  }
+  return out;
+}
 function planSVG(sc, o) {
   applyAims(sc);
   const p0 = sc.plan, p = visiblePlan(p0), px = o.px, edit = !!o.edit;
@@ -435,7 +501,7 @@ function planSVG(sc, o) {
   let out = '';
   if (o.grid) {
     const g = o.grid;
-    defs += `<pattern id="gm" width=".5" height=".5" patternUnits="userSpaceOnUse"><path d="M.5 0H0V.5" fill="none" stroke="#e9e5dc" stroke-width="${px}"/></pattern><pattern id="gM" width="1" height="1" patternUnits="userSpaceOnUse"><rect width="1" height="1" fill="url(#gm)"/><path d="M1 0H0V1" fill="none" stroke="#dcd7cb" stroke-width="${px * 1.3}"/></pattern>`;
+    defs += `<pattern id="gm" width=".5" height=".5" patternUnits="userSpaceOnUse"><path d="M.5 0H0V.5" fill="none" stroke="${GRIDm}" stroke-width="${px}"/></pattern><pattern id="gM" width="1" height="1" patternUnits="userSpaceOnUse"><rect width="1" height="1" fill="url(#gm)"/><path d="M1 0H0V1" fill="none" stroke="${GRIDM}" stroke-width="${px * 1.3}"/></pattern>`;
     out += `<rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" fill="url(#gM)"/>`;
   }
   if (p.bg && !o.noBg) {
@@ -443,20 +509,31 @@ function planSVG(sc, o) {
     if (src) out += `<image href="${src}" x="${p.bg.x}" y="${p.bg.y}" width="${p.bg.w}" height="${p.bg.h}" opacity="${p.bg.op ?? .6}" preserveAspectRatio="none"/>`;
   }
   // light & camera cones (blocked by walls, through openings)
-  let cones = '';
-  const segs = occluders(p);
+  let cones = '', camc = '';
+  const segs = occluders(p), night = document.documentElement.classList.contains('night');
+  const casters = p.items.filter(i => i.cat === 'person' || SHADOW_SET.includes(i.type));
+  const blur = Math.max(.035, 3 * px);
+  defs += `<filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${blur.toFixed(3)}"/></filter>`;
   for (const it of p.items) {
     if (it.off) continue;
     if (it.cat === 'light' || (it.type === 'window' && it.sun)) {
-      const c = it.type === 'window' ? kColor(it.k) : lightColor(it), dim = (it.dim ?? 100) / 100, r = +it.reach || 3;
-      defs += `<radialGradient id="lg${it.id}" gradientUnits="userSpaceOnUse" cx="${it.x}" cy="${it.y}" r="${r}"><stop offset="0" stop-color="${c}" stop-opacity="${(.62 * dim).toFixed(2)}"/><stop offset=".55" stop-color="${c}" stop-opacity="${(.3 * dim).toFixed(2)}"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`;
-      cones += `<path d="${visPath(segs, it.x, it.y, it.rot || 0, +it.beam || 60, r)}" fill="url(#lg${it.id})"/>`;
+      const c0 = it.type === 'window' ? kColor(it.k) : lightColor(it), dim = (it.dim ?? 100) / 100, r = +it.reach || 3;
+      const c = night ? mixHex(c0, '#ffffff', it.mode === 'rgb' ? .15 : .55) : c0;
+      const base = (night ? .95 : .7) * dim;
+      // inverse-square-ish falloff: bright near the head, long soft tail
+      const st = [0, .06, .15, .3, .5, .72, 1].map(t => `<stop offset="${t}" stop-color="${c}" stop-opacity="${(base * Math.pow(1 - t, 1.6) / (1 + t * t * 9) + (t < 1 ? .02 : 0)).toFixed(3)}"/>`).join('');
+      defs += `<radialGradient id="lg${it.id}" gradientUnits="userSpaceOnUse" cx="${it.x}" cy="${it.y}" r="${r}">${st}</radialGradient>`;
+      const ls = segs.concat(casterSegs(casters, it));
+      const beam = +it.beam || 60;
+      cones += `<path d="${visPath(ls, it.x, it.y, it.rot || 0, beam, r)}" fill="url(#lg${it.id})"/>`;
+      if (beam < 300) cones += `<path d="${visPath(ls, it.x, it.y, it.rot || 0, beam * .55, r * .85)}" fill="url(#lg${it.id})" opacity=".55"/>`;
     } else if (it.type === 'camera') {
       const on = o.activeCam ? o.activeCam === it.id : true, r = +it.reach || 4, c = it.color || CAM_COLORS[0];
-      cones += `<path d="${visPath(segs, it.x, it.y, it.rot || 0, hfov(it), r)}" fill="${c}" fill-opacity="${on ? (o.activeCam ? .16 : .08) : .03}" stroke="${c}" stroke-opacity="${on ? .75 : .2}" stroke-width="${Math.max(.012, px * 1.3)}" stroke-dasharray="${on && o.activeCam ? 'none' : '.08 .06'}"/>`;
+      camc += `<path d="${visPath(segs, it.x, it.y, it.rot || 0, hfov(it), r)}" fill="${c}" fill-opacity="${on ? (o.activeCam ? .16 : .08) : .03}" stroke="${c}" stroke-opacity="${on ? .75 : .2}" stroke-width="${Math.max(.012, px * 1.3)}" stroke-dasharray="${on && o.activeCam ? 'none' : '.08 .06'}"/>`;
     }
   }
-  out += cones;
+  out += `<g filter="url(#soft)" style="mix-blend-mode:${night ? 'screen' : 'multiply'}">${cones}</g>` + camc;
+  out += coverageSVG(p, segs, px) + moveSVG(p, px, edit);
   // walls
   const block = (o.wallStyle || S.proj?.wallStyle) === 'block';
   for (const w of p.walls) {
@@ -511,7 +588,7 @@ function planSVG(sc, o) {
       const xs = s.pts.map(p => p[0]), ys = s.pts.map(p => p[1]), pad = .15;
       out += `<rect x="${Math.min(...xs) - pad}" y="${Math.min(...ys) - pad - (s.type === 'text' ? .2 : 0)}" width="${Math.max(...xs) - Math.min(...xs) + pad * 2}" height="${Math.max(...ys) - Math.min(...ys) + pad * 2 + (s.type === 'text' ? .2 : 0)}" fill="none" stroke="${ac}" stroke-width="${sw}" stroke-dasharray="${6 * px} ${4 * px}" rx="${6 * px}"/>`;
     }
-    if (!lyr(p0, 'room').lock) for (const w of p.walls) out += `<line data-wall="${w.id}" x1="${w.a[0]}" y1="${w.a[1]}" x2="${w.b[0]}" y2="${w.b[1]}" stroke="transparent" stroke-width="${Math.max(w.t || .12, 22 * px)}"/>`;
+    if (!lyr(p0, 'room').lock) for (const w of p.walls) out += `<line ${w.lock ? 'data-lk="1"' : `data-wall="${w.id}"`} x1="${w.a[0]}" y1="${w.a[1]}" x2="${w.b[0]}" y2="${w.b[1]}" stroke="transparent" stroke-width="${Math.max(w.t || .12, 22 * px)}"/>`;
     const pv = S.preview;
     if (pv) {
       if (pv.type === 'wall' || pv.type === 'calib' || pv.type === 'dim') {
@@ -670,8 +747,8 @@ function render() {
 function renderNow() {
   if (!S.scene) return;
   const { x, y, z } = S.view, W = stage.clientWidth, H = stage.clientHeight;
-  const grid = { x: -x / z - 1, y: -y / z - 1, w: W / z + 2, h: H / z + 2 };
-  grid.x = Math.floor(grid.x); grid.y = Math.floor(grid.y);
+  const grid = S.grid === false ? null : { x: -x / z - 1, y: -y / z - 1, w: W / z + 2, h: H / z + 2 };
+  if (grid) { grid.x = Math.floor(grid.x); grid.y = Math.floor(grid.y); }
   const activeCam = S.activeShot ? S.scene.shots.find(s => s.id === S.activeShot)?.cam : null;
   svg.innerHTML = `<g transform="translate(${x} ${y}) scale(${z})">${planSVG(S.scene, { edit: true, px: 1 / z, grid, labels: S.labels, activeCam })}</g>`;
   placeQuick();
@@ -708,6 +785,7 @@ const IC = {
   dim: '<path d="M3 15l12-12 6 6L9 21z"/><path d="M7 11l2 2M10 8l2 2M13 5l2 2"/>',
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
   labels: '<path d="M4 7h16M4 12h10M4 17h13"/>',
+  view: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   door: '<path d="M6 21V3h10v18M3 21h18M13 12h.5"/>',
   window: '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M12 4v16M4 12h16"/>',
   light: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0012 3z"/>',
@@ -715,24 +793,21 @@ const IC = {
   person: '<circle cx="12" cy="7" r="4"/><path d="M4 21a8 8 0 0116 0"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
-const TOOLS = [
-  { id: 'select', t: 'เลือก' },
-  { id: 'room', t: 'ห้องสำเร็จรูป', act: () => openRoom() },
-  { id: 'wall', t: 'ผนัง' },
-  { id: 'door', t: 'ประตู (แตะบนผนัง)' },
-  { id: 'window', t: 'หน้าต่าง (แตะบนผนัง)' },
-  { sep: 1 },
-  { id: 'light', t: 'ไฟ' },
-  { id: 'camera', t: 'กล้อง' },
-  { id: 'person', t: 'คน' },
-  { id: 'add', t: 'คลังอุปกรณ์ทั้งหมด', act: () => openLibrary() },
-  { sep: 1 },
-  { id: 'arrow', t: 'ลูกศร' },
-  { id: 'dim', t: 'วัดระยะ' },
-  { id: 'text', t: 'ข้อความ' },
-  { id: 'color', t: 'สีเส้น', act: () => { S.pen = PEN_COLORS[(PEN_COLORS.indexOf(S.pen) + 1) % PEN_COLORS.length]; renderTools(); } },
-  { id: 'labels', t: 'ป้าย: ย่อ / เต็ม / ซ่อน', act: () => { const m = ['short', 'full', 'off'], n = m[(m.indexOf(S.labelMode || 'short') + 1) % 3]; S.labelMode = n; S.labels = n !== 'off'; delete S.scene.plan._labels; renderTools(); render(); toast({ short: 'ป้ายแบบย่อ', full: 'ป้ายแบบเต็ม', off: 'ซ่อนป้าย' }[n]); } },
-];
+const TOOL_DEFS = {
+  select: { t: 'เลือก' },
+  room: { t: 'ห้องสำเร็จรูป', s: 'ห้อง', act: () => openRoom() },
+  wall: { t: 'ผนัง', s: 'ผนัง' },
+  door: { t: 'ประตู (แตะบนผนัง)', s: 'ประตู' },
+  window: { t: 'หน้าต่าง (แตะบนผนัง)', s: 'หน้าต่าง' },
+  light: { t: 'ไฟ' }, camera: { t: 'กล้อง' }, person: { t: 'คน' },
+  add: { t: 'คลังอุปกรณ์ทั้งหมด', act: () => openLibrary() },
+  arrow: { t: 'ลูกศร', s: 'ลูกศร' }, dim: { t: 'วัดระยะ', s: 'วัดระยะ' }, text: { t: 'ข้อความ', s: 'ข้อความ' },
+  color: { t: 'สีเส้น', s: 'สี', act: () => { S.pen = PEN_COLORS[(PEN_COLORS.indexOf(S.pen) + 1) % PEN_COLORS.length]; renderTools(); openFly('draw'); } },
+};
+const GROUPS = { room: { t: 'ห้อง: ผนัง ประตู หน้าต่าง', items: ['wall', 'door', 'window', 'room'] }, draw: { t: 'วาด: ลูกศร วัดระยะ ข้อความ', items: ['arrow', 'dim', 'text', 'color'] } };
+const TOOLS = [{ id: 'select' }, { group: 'room' }, { sep: 1 }, { id: 'light' }, { id: 'camera' }, { id: 'person' }, { id: 'add' }, { sep: 1 }, { group: 'draw' }];
+const groupOf = id => Object.keys(GROUPS).find(g => GROUPS[g].items.includes(id));
+S.grp = { room: 'wall', draw: 'arrow' };
 const PLACE = { light: 'cob', camera: 'camera', person: 'talent', door: 'door', window: 'window' };
 const HINTS = {
   wall: 'ลากเพื่อวาด · ลากกลับจุดเริ่ม = ปิดห้อง',
@@ -744,16 +819,89 @@ const HINTS = {
   text: 'แตะเพื่อพิมพ์',
   calib: 'ลากเส้นทับระยะที่รู้ความยาวจริงบนภาพ เช่น ความกว้างผนัง',
 };
+function toggleView(force) {
+  let v = $('#vpop');
+  if (v && !force) { v.remove(); return; }
+  if (!v) { v = document.createElement('div'); v.id = 'vpop'; v.setAttribute('role', 'dialog'); document.body.appendChild(v); }
+  const seg = (k, opts, cur) => `<div class="qseg" data-v="${k}">${opts.map(([val, n]) => `<button type="button" data-val="${val}" class="${cur === val ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  const sw = (k, on, n) => `<label class="qline"><span>${n}</span><span class="qsw"><input type="checkbox" data-vs="${k}"${on ? ' checked' : ''}><i></i></span></label>`;
+  const anyCov = cams().some(c => c.cov);
+  v.innerHTML = `<div class="vhead"><b class="vt">มุมมอง</b><button type="button" class="qx" data-vclose aria-label="ปิด" title="ปิด"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <small class="vl">ธีมแปลน</small>${seg('theme', [['soft', 'Soft'], ['night', 'Night']], S.theme)}
+    <small class="vl">ป้ายชื่อ</small>${seg('labels', [['short', 'ย่อ'], ['full', 'เต็ม'], ['off', 'ซ่อน']], S.labelMode || 'short')}
+    ${sw('grid', S.grid !== false, 'ตาราง')}${sw('cov', anyCov, 'Coverage ทุกกล้อง')}${sw('lock', !!S.autoLock, 'ล็อกผนังเมื่อปิดห้อง')}`;
+  const b = $('#btnView').getBoundingClientRect(), W = innerWidth, H = innerHeight;
+  v.style.visibility = 'hidden'; v.hidden = false;
+  const vw = v.offsetWidth, vh = v.offsetHeight;
+  let x = W - vw - 8, y = b.bottom + 8;
+  v.style.maxHeight = (H - y - 8) + 'px';
+  v.style.left = Math.round(Math.max(8, Math.min(W - vw - 8, x))) + 'px'; v.style.top = Math.round(y) + 'px'; v.style.visibility = '';
+  v.onclick = e => {
+    if (e.target.closest('[data-vclose]')) return v.remove();
+    const bt = e.target.closest('[data-val]'); if (!bt) return;
+    const k = bt.parentNode.dataset.v, val = bt.dataset.val;
+    if (k === 'theme') { S.theme = val; applyTheme(val); try { localStorage.setItem('dpTheme', val); } catch (_) { } }
+    if (k === 'labels') { S.labelMode = val; S.labels = val !== 'off'; delete S.scene.plan._labels; }
+    render(); toggleView(true);
+  };
+  $$('[data-vs]', v).forEach(el => el.onchange = () => {
+    const k = el.dataset.vs;
+    if (k === 'grid') S.grid = el.checked;
+    if (k === 'cov') { cams().forEach(c => c.cov = el.checked); save(); renderQuick(); }
+    if (k === 'lock') S.autoLock = el.checked;
+    render();
+  });
+}
+document.addEventListener('pointerdown', e => { const v = $('#vpop'); if (v && !v.contains(e.target) && !e.target.closest('#btnView')) v.remove(); }, true);
+$('#btnView').onclick = () => toggleView();
+const toolSVG = id => id === 'color' ? `<span class="dot" style="background:${S.pen}"></span>` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[id]}</svg>`;
 function renderTools() {
   $('#tools').innerHTML = TOOLS.map(t => {
     if (t.sep) return '<div class="tsep"></div>';
-    const on = S.tool === t.id;
-    const inner = t.id === 'color' ? `<span class="dot" style="background:${S.pen}"></span>` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${IC[t.id]}</svg>`;
-    return `<button class="tool${on ? ' on' : ''}" data-tool="${t.id}" title="${t.t}" aria-label="${t.t}">${inner}</button>`;
+    if (t.group) {
+      const g = GROUPS[t.group], cur = S.grp[t.group], on = g.items.includes(S.tool);
+      return `<button class="tool grp${on ? ' on' : ''}" data-group="${t.group}" title="${g.t}" aria-label="${g.t}" aria-haspopup="true">${toolSVG(cur)}<i class="more" aria-hidden="true"></i></button>`;
+    }
+    const d = TOOL_DEFS[t.id];
+    return `<button class="tool${S.tool === t.id ? ' on' : ''}" data-tool="${t.id}" title="${d.t}" aria-label="${d.t}">${toolSVG(t.id)}</button>`;
   }).join('');
   $('#hint').textContent = HINTS[S.tool] || '';
+  const f = $('#tfly'); if (f && !f.hidden) openFly(f.dataset.g);
   fitTools();
 }
+// a small row of the group's tools, next to the group button
+function openFly(g) {
+  let f = $('#tfly');
+  if (!f) { f = document.createElement('div'); f.id = 'tfly'; f.setAttribute('role', 'menu'); stage.appendChild(f); }
+  f.dataset.g = g; f.hidden = false;
+  f.innerHTML = GROUPS[g].items.map(id => `<button type="button" role="menuitem" class="fl${S.tool === id ? ' on' : ''}" data-fly="${id}" aria-label="${TOOL_DEFS[id].t}" title="${TOOL_DEFS[id].t}">${toolSVG(id)}<small>${TOOL_DEFS[id].s}</small></button>`).join('');
+  const b = $(`[data-group="${g}"]`); if (!b) return;
+  const br = b.getBoundingClientRect(), sr = stage.getBoundingClientRect(), tr = $('#tools').getBoundingClientRect();
+  const vertical = tr.height > tr.width;
+  const w = f.offsetWidth, h = f.offsetHeight;
+  let x, y;
+  if (vertical) { x = tr.right - sr.left + 10; y = br.top - sr.top + br.height / 2 - h / 2; }
+  else { x = br.left - sr.left + br.width / 2 - w / 2; y = tr.top - sr.top - h - 10; }
+  x = clamp(x, 8, sr.width - w - 8); y = clamp(y, 8, sr.height - h - 8);
+  for (const o of [$('#zoom'), isFloat() && !panel.classList.contains('min') ? null : panel]) {
+    if (!o || !o.offsetWidth || getComputedStyle(o).display === 'none') continue;
+    const r = o.getBoundingClientRect(), ox = r.left - sr.left, oy = r.top - sr.top;
+    if (x < ox + r.width && x + w > ox && y < oy + r.height && y + h > oy) {
+      if (vertical) y = oy + r.height + 8 + h < sr.height ? oy + r.height + 8 : oy - h - 8;
+      else x = ox - w - 8 > 8 ? ox - w - 8 : ox + r.width + 8;
+    }
+  }
+  f.style.left = clamp(x, 8, sr.width - w - 8) + 'px'; f.style.top = clamp(y, 8, sr.height - h - 8) + 'px';
+}
+function closeFly() { const f = $('#tfly'); if (f) f.hidden = true; }
+stage.addEventListener('click', e => {
+  const b = e.target.closest('[data-fly]'); if (!b) return;
+  const id = b.dataset.fly, g = groupOf(id), d = TOOL_DEFS[id];
+  if (d.act) { d.act(); if (id !== 'color') closeFly(); return; }
+  S.grp[g] = id; setTool(id); closeFly();
+});
+document.addEventListener('pointerdown', e => { const f = $('#tfly'); if (f && !f.hidden && !f.contains(e.target) && !e.target.closest('[data-group]')) closeFly(); }, true);
+
 function fitTools() {
   const t = $('#tools'), root = document.documentElement;
   if (!t || !stage.clientHeight) return;
@@ -763,18 +911,27 @@ function fitTools() {
   if (t.scrollHeight > stage.clientHeight - 20) t.classList.add('two');
   setW();
 }
-new ResizeObserver(() => fitTools()).observe(document.querySelector('#stage'));
+let lastStage = '';
+new ResizeObserver(() => { fitTools(); const k = stage.clientWidth + 'x' + stage.clientHeight; if (Math.abs(stage.clientWidth - (+lastStage.split('x')[0] || 0)) > 40) S.qpos = null; lastStage = k; }).observe(document.querySelector('#stage'));
 $('#tools').addEventListener('click', e => {
+  const gb = e.target.closest('[data-group]');
+  if (gb) {
+    const g = gb.dataset.group, f = $('#tfly');
+    if (f && !f.hidden && f.dataset.g === g) return closeFly();
+    if (!GROUPS[g].items.includes(S.tool) && !TOOL_DEFS[S.grp[g]].act) setTool(S.grp[g]);
+    return openFly(g);
+  }
   const b = e.target.closest('[data-tool]'); if (!b) return;
-  const t = TOOLS.find(x => x.id === b.dataset.tool);
+  closeFly();
+  const t = TOOL_DEFS[b.dataset.tool];
   if (t.act) return t.act();
-  setTool(t.id);
+  setTool(b.dataset.tool);
 });
-function setTool(id) { S.tool = id; S.preview = null; renderTools(); render(); }
+function setTool(id) { S.tool = id; S.preview = null; const g = groupOf(id); if (g && !TOOL_DEFS[id].act) S.grp[g] = id; renderTools(); render(); }
 
 // ---------- pointer interaction ----------
 const ptrs = new Map();
-let op = null, pinch = null;
+let op = null, pinch = null, tapN = null, spaceDown = false;
 function toWorld(cx, cy) { const r = svg.getBoundingClientRect(); return [(cx - r.left - S.view.x) / S.view.z, (cy - r.top - S.view.y) / S.view.z]; }
 function local(cx, cy) { const r = svg.getBoundingClientRect(); return [cx - r.left, cy - r.top]; }
 function wallEnds(exclude) { const pts = []; P().walls.forEach(w => { if (w.id !== exclude) pts.push(w.a, w.b); }); return pts; }
@@ -843,7 +1000,7 @@ function selectThing(sel) {
   const changed = JSON.stringify(sel) !== JSON.stringify(S.sel);
   S.sel = sel;
   if (changed) {
-    S.qpos = null; S.qpanFor = null;
+    S.qpanFor = null;
     if (!sel) S.fullInspect = false;
     if (sel && quickMode() && sel.t !== 'item') S.fullInspect = true;
     renderPanel();
@@ -862,6 +1019,11 @@ svg.addEventListener('pointerdown', e => {
   if (e.button > 0) return;
   svg.setPointerCapture(e.pointerId);
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (e.pointerType === 'touch') {
+    if (ptrs.size === 1) tapN = { n: 1, t: Date.now(), moved: false };
+    else if (tapN) tapN.n = Math.max(tapN.n, ptrs.size);
+  }
+  if (ptrs.size === 3) { pinch = null; op = null; return; }
   if (ptrs.size === 2) {
     if (op && op.kind === 'stroke') S.preview = null;
     op = null;
@@ -874,11 +1036,13 @@ svg.addEventListener('pointerdown', e => {
   const w = toWorld(e.clientX, e.clientY), t = e.target;
   const start = { cx: e.clientX, cy: e.clientY, w };
   const tool = S.tool;
+  if (spaceDown || e.button === 1) { op = { kind: 'pan', v: { ...S.view }, ...start }; return; }
   if (TOOL_LAYER[tool] && !layerGate(TOOL_LAYER[tool])) { op = { kind: 'pan', v: { ...S.view }, ...start }; return; }
   if (tool === 'select') {
     const h = t.closest('[data-handle]'), g = t.closest('[data-id]'), wl = t.closest('[data-wall]'), dr = t.closest('[data-draw]');
     if (h) {
       const hd = h.dataset.handle;
+      if (hd.startsWith('mv:')) { const [, cid, i] = hd.split(':'); selectThing({ t: 'item', id: cid }); op = { kind: 'mv', i: +i, ...start }; render(); return; }
       op = hd === 'rot' ? { kind: 'rot', ...start } : { kind: 'wallEnd', end: hd[1], ...start };
     } else if (g) {
       const it = getItem(g.dataset.id);
@@ -893,7 +1057,7 @@ svg.addEventListener('pointerdown', e => {
       selectThing({ t: 'wall', id: wa.id });
       op = { kind: 'moveWall', orig: { a: [...wa.a], b: [...wa.b] }, ...start };
     } else {
-      if (t.closest('[data-lk]')) toast('ล็อกอยู่ · ปลดได้ที่แท็บเลเยอร์');
+      if (t.closest('[data-lk]')) toast('ล็อกอยู่ · ปลดได้ที่แท็บเลเยอร์ › ห้อง');
       if (S.sel) selectThing(null);
       if (S.activeShot) { S.activeShot = null; renderPanel(); }
       op = { kind: 'pan', v: { ...S.view }, ...start };
@@ -914,6 +1078,7 @@ svg.addEventListener('pointerdown', e => {
 });
 svg.addEventListener('pointermove', e => {
   if (!ptrs.has(e.pointerId)) return;
+  if (tapN && !tapN.moved) { const p0 = ptrs.get(e.pointerId); if (Math.hypot(e.clientX - p0.x, e.clientY - p0.y) > 10) tapN.moved = true; }
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && ptrs.size >= 2) {
     const [a, b] = [...ptrs.values()];
@@ -938,6 +1103,10 @@ svg.addEventListener('pointermove', e => {
       S.preview = m ? { type: 'none', snapPt: m.pt, snapKind: m.kind } : null;
       buzz(m ? m.kind + s.id : '');
       break;
+    }
+    case 'mv': {
+      if (first) snap();
+      s.mv[op.i] = [r2(w[0]), r2(w[1])]; break;
     }
     case 'rot': {
       if (first) snap();
@@ -978,12 +1147,16 @@ svg.addEventListener('pointermove', e => {
 function endPointer(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
+  if (tapN && ptrs.size === 0) {
+    const g = tapN; tapN = null;
+    if (g.n >= 2 && !g.moved && Date.now() - g.t < 350) { pinch = null; op = null; undoRedo(g.n === 2 ? -1 : 1); toast(g.n === 2 ? 'ย้อนกลับ' : 'ทำซ้ำ'); return; }
+  }
   if (pinch) { if (ptrs.size < 2) pinch = null; op = null; return; }
   if (!op) return;
   const o = op; op = null;
   const pv = S.preview;
   if (o.kind === 'wall' && pv) {
-    if (Math.hypot(pv.b[0] - pv.a[0], pv.b[1] - pv.a[1]) >= .1) { snap(); P().walls.push({ id: uid(), a: pv.a, b: pv.b, t: .12 }); save(); if (pv.snapKind === 'ปิดห้อง ✓') toast('ปิดห้องแล้ว'); }
+    if (Math.hypot(pv.b[0] - pv.a[0], pv.b[1] - pv.a[1]) >= .1) { snap(); P().walls.push({ id: uid(), a: pv.a, b: pv.b, t: .12 }); save(); if (pv.snapKind === 'ปิดห้อง ✓') { if (S.autoLock) { P().walls.forEach(w => w.lock = true); setTool('select'); toast('ปิดห้องแล้ว · ล็อกผนังให้แล้ว'); } else toast('ปิดห้องแล้ว'); } }
     S.preview = null;
   } else if (o.kind === 'dim' && pv) {
     if (Math.hypot(pv.b[0] - pv.a[0], pv.b[1] - pv.a[1]) >= .1) { snap(); P().draws.push({ id: uid(), type: 'dim', pts: [pv.a, pv.b] }); save(); }
@@ -1012,7 +1185,7 @@ function endPointer(e) {
   } else if (o.kind === 'text') {
     const t = prompt('ข้อความบนแปลน');
     if (t && t.trim()) { snap(); const d = { id: uid(), type: 'text', pts: [[r2(o.w[0]), r2(o.w[1])]], text: t.trim(), color: S.pen === PEN_COLORS[0] ? INK : S.pen }; P().draws.push(d); save(); setTool('select'); selectThing({ t: 'draw', id: d.id }); }
-  } else if (o.moved && ['move', 'rot', 'wallEnd', 'moveWall', 'moveDraw'].includes(o.kind)) {
+  } else if (o.moved && ['move', 'rot', 'wallEnd', 'moveWall', 'moveDraw', 'mv'].includes(o.kind)) {
     if (o.kind === 'wallEnd' || o.kind === 'move') S.preview = null;
     save(); renderPanel();
   }
@@ -1039,6 +1212,7 @@ $('#zoom').addEventListener('click', e => {
   if (z === 'fit') return fitView();
   zoomAt(z === 'in' ? 1.25 : .8, stage.clientWidth / 2, stage.clientHeight / 2);
 });
+addEventListener('keyup', e => { if (e.key === ' ') { spaceDown = false; svg.style.cursor = ''; } });
 addEventListener('keydown', e => {
   if ($('#editor').hidden || e.target.closest('input,textarea,select') || $('.mback')) return;
   const mod = e.metaKey || e.ctrlKey;
@@ -1047,7 +1221,8 @@ addEventListener('keydown', e => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel) { e.preventDefault(); deleteSel(); }
   else if (e.key === 'Escape') { setTool('select'); selectThing(null); }
   else if (e.key.toLowerCase() === 'r' && S.sel?.t === 'item') { snap(); findSel().rot = normDeg((findSel().rot || 0) + (e.shiftKey ? -15 : 15)); save(); render(); syncInspectorPos(); }
-  else if (!mod) { const m = { v: 'select', w: 'wall', a: 'arrow', p: 'pen', m: 'dim', t: 'text' }[e.key.toLowerCase()]; if (m) setTool(m); }
+  else if (e.key === ' ') { e.preventDefault(); if (!spaceDown) { spaceDown = true; svg.style.cursor = 'grab'; } }
+  else if (!mod) { const m = { v: 'select', w: 'wall', d: 'door', n: 'window', l: 'light', c: 'camera', p: 'person', a: 'arrow', m: 'dim', t: 'text' }[e.key.toLowerCase()]; if (m) setTool(m); }
 });
 new ResizeObserver(() => render()).observe(stage);
 
@@ -1086,7 +1261,7 @@ function renderQuick() {
   const q = $('#qpop'), it = S.sel?.t === 'item' && quickMode() && !S.fullInspect && !(overlayPanel() && !panel.classList.contains('min')) ? findSel() : null;
   if (!it) { q.hidden = true; return; }
   const def = LIBMAP[it.type];
-  const head = (ico, color, title, sub, extra = '') => `<div class="qhead" data-qdrag><span class="qico" style="color:${color}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ico}"/></svg></span><div class="qt"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${extra}</div>`;
+  const head = (ico, color, title, sub, extra = '') => `<span class="qgrab" data-qdrag aria-hidden="true"></span><div class="qhead" data-qdrag><span class="qico" style="color:${color}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ico}"/></svg></span><div class="qt"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${extra}<button type="button" class="qx" data-qclose aria-label="ปิด" title="ปิด"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>`;
   const tail = `<div class="qrow">${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`;
   let h = '';
   if (it.cat === 'light') {
@@ -1099,6 +1274,8 @@ function renderQuick() {
       + `<div class="qrow">${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}</div>`;
   } else if (it.type === 'camera') {
     h = head(ICQ.cam, it.color, it.label || 'Cam', it.body || 'กล้อง', `<span class="qfov">FOV ${hfov(it).toFixed(0)}°</span>`)
+      + `<label class="qline"><span>Coverage</span><span class="qsw"><input type="checkbox" data-qcov${it.cov ? ' checked' : ''}><i></i></span></label>`
+      + `<div class="qseg" role="group" aria-label="Move">${[['0', 'Off'], ['1', '1→2'], ['2', '1→2→3']].map(([v, n]) => `<button type="button" data-qmv="${v}" class="${(it.mv || []).length === +v ? 'on' : ''}">${n}</button>`).join('')}</div>`
       + `<div class="qchips">${[18, 24, 35, 50, 85, 135].map(l => `<button type="button" data-ql="${l}" class="${+it.lens === l ? 'on' : ''}">${l}</button>`).join('')}</div>`
       + `<div class="qrow">${qbtn('aim', ICQ.aim, it.aim ? 'เลิกเล็ง' : 'เล็งไปที่คนใกล้สุด', !!it.aim)}${qbtn('shot', 'M12 5v14M5 12h14', 'เพิ่มช็อตจากกล้องนี้')}${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`
       + `<div class="qrow">${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}</div>`;
@@ -1115,6 +1292,14 @@ function renderQuick() {
   q.hidden = false;
   let snapped = false;
   const once = () => { if (!snapped) { snap(); snapped = true; } };
+  const cv = $('[data-qcov]', q); if (cv) cv.onchange = () => { it.cov = cv.checked; save(); render(); };
+  $$('[data-qmv]', q).forEach(b => b.onclick = () => {
+    snap(); const n = +b.dataset.qmv, a = rad(it.rot || 0);
+    const cur = it.mv || [];
+    it.mv = Array.from({ length: n }, (_, i) => cur[i] || [r2(it.x + Math.cos(a) * 1.2 * (i + 1) - Math.sin(a) * .5 * i), r2(it.y + Math.sin(a) * 1.2 * (i + 1) + Math.cos(a) * .5 * i)]);
+    if (!n) delete it.mv;
+    save(); render(); renderQuick();
+  });
   $$('[data-q]', q).forEach(el => {
     el.addEventListener('pointerdown', once);
     el.addEventListener('change', () => { snapped = false; });
@@ -1131,6 +1316,7 @@ function renderQuick() {
   $$('[data-ql]', q).forEach(b => b.onclick = () => { snap(); it.lens = +b.dataset.ql; save(); render(); renderQuick(); });
   $$('[data-qc]', q).forEach(b => b.onclick = () => { snap(); it.color = b.dataset.qc; save(); render(); renderQuick(); });
   $$('[data-qs]', q).forEach(b => b.onclick = () => { snap(); it.size = b.dataset.qs; save(); render(); renderQuick(); });
+  const qc = $('[data-qclose]', q); if (qc) qc.onclick = () => selectThing(null);
   $$('[data-qa]', q).forEach(b => b.onclick = () => {
     const a = b.dataset.qa;
     if (a === 'del') return deleteSel();
@@ -1150,6 +1336,18 @@ function renderQuick() {
   });
   placeQuick();
 }
+// slide the plan (once per selection) when the popover would hide the item it edits
+function keepVisible(q, it, minX, W) {
+  if (S.qpanFor === it.id) return;
+  S.qpanFor = it.id;
+  const qx = q.offsetLeft, qy = q.offsetTop, w = q.offsetWidth, h = q.offsetHeight;
+  const sx = S.view.x + it.x * S.view.z, sy = S.view.y + it.y * S.view.z, r = itemR(it) * S.view.z + 12;
+  if (sx + r > qx && sx - r < qx + w && sy + r > qy && sy - r < qy + h) {
+    const leftFree = qx - minX, rightFree = W - (qx + w);
+    const tx = leftFree >= rightFree ? minX + leftFree / 2 : qx + w + rightFree / 2;
+    S.view.x += tx - sx; render();
+  }
+}
 function placeQuick() {
   const q = $('#qpop'); if (!q || q.hidden) return;
   const it = findSel(); if (!it) { q.hidden = true; return; }
@@ -1162,9 +1360,16 @@ function placeQuick() {
     y = sy - h / 2;
   }
   const tl = $('#tools'), minX = (isFloat() || overlayPanel()) && !document.documentElement.matches('.lay-short') ? tl.offsetLeft + tl.offsetWidth + 10 : 10;
+  if (S.qpos) {
+    q.style.width = overlayPanel() ? Math.min(272, W - 16) + 'px' : '';
+    q.style.left = clamp(S.qpos[0], 6, Math.max(6, W - q.offsetWidth - 6)) + 'px';
+    q.style.top = clamp(S.qpos[1], 6, Math.max(6, H - Math.min(q.offsetHeight, 60) - 6)) + 'px';
+    keepVisible(q, it, minX, W);
+    return;
+  }
   if (overlayPanel()) {
     // phone upright: dock above the tab bar, right of the toolbar
-    q.style.width = Math.min(300, W - minX - 10) + 'px';
+    q.style.width = Math.min(272, W - minX - 10) + 'px';
     q.style.left = minX + 'px';
     const top = Math.max(10, H - panel.offsetHeight - q.offsetHeight - 12);
     q.style.top = top + 'px';
@@ -1176,6 +1381,7 @@ function placeQuick() {
     }
     return;
   }
+  q.style.width = '';
   if (!S.qpos && (!panel.classList.contains('min') || document.documentElement.matches('.lay-short'))) {
     // keep clear of the open floating panel: try left of it, else above / below the item
     const pr = panel.getBoundingClientRect(), sr = stage.getBoundingClientRect(), pl = pr.left - sr.left, pt = pr.top - sr.top, pb = pr.bottom - sr.top;
@@ -1189,8 +1395,21 @@ function placeQuick() {
       else { x = Math.min(sx - w / 2, pl - w - 14); y = sy + gap; }
     }
   }
-  q.style.left = clamp(x, minX, Math.max(minX, W - w - 10)) + 'px';
-  q.style.top = clamp(y, 10, Math.max(10, H - h - (isFloat() ? 70 : 10))) + 'px';
+  const tlr = tl.getBoundingClientRect(), slr = stage.getBoundingClientRect();
+  const bottomGap = tlr.width > tlr.height ? H - (tlr.top - slr.top) + 10 : isFloat() ? 70 : 10;
+  const qx = clamp(x, minX, Math.max(minX, W - w - 10)), qy = clamp(y, 10, Math.max(10, H - h - bottomGap));
+  q.style.left = qx + 'px';
+  q.style.top = qy + 'px';
+  keepVisible(q, it, minX, W);
+  if (false) {
+    const sx = S.view.x + it.x * S.view.z, sy = S.view.y + it.y * S.view.z, r = itemR(it) * S.view.z + 12;
+    if (sx + r > qx && sx - r < qx + w && sy + r > qy && sy - r < qy + h) {
+      // slide the plan so the item sits in the free strip beside the popover
+      const leftFree = qx - minX, rightFree = W - (qx + w);
+      const tx = leftFree >= rightFree ? minX + leftFree / 2 : qx + w + rightFree / 2;
+      S.view.x += tx - sx; render();
+    }
+  }
 }
 // drag a floating window by its handle
 function dragBy(el, handleSel, store) {
@@ -1214,6 +1433,15 @@ dragBy($('#panel'), '.grab', ([x, y]) => {
 
 // ---------- panel ----------
 const panel = $('#panel'), pbody = $('.pbody');
+{
+  const pc = document.createElement('button');
+  pc.type = 'button'; pc.className = 'pclose'; pc.setAttribute('aria-label', 'ย่อแผง'); pc.title = 'ย่อแผง';
+  pc.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+  pc.onclick = () => { panel.classList.add('min'); if (S.fullInspect) S.fullInspect = false; renderPanel(); renderQuick(); render(); };
+  panel.insertBefore(pc, pbody);
+  new ResizeObserver(() => panel.style.setProperty('--ptabsH', $('.ptabs').offsetHeight + 'px')).observe($('.ptabs'));
+}
+new ResizeObserver(() => { document.documentElement.style.setProperty('--panelH', panel.offsetHeight + 'px'); closeFly(); }).observe(panel);
 function openPanel() { panel.classList.remove('min'); }
 $('.ptabs').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]');
@@ -1304,6 +1532,9 @@ function inspectorFields(it) {
       { k: 'reach', label: 'ระยะแสดง FOV', type: 'range', min: 1, max: 12, step: .5, unit: 'm' },
       { k: 'height', label: 'ความสูงกล้อง', type: 'number', unit: 'm', step: .1 },
       { k: 'color', label: 'สีกล้อง', type: 'swatch', opts: CAM_COLORS },
+      { row: [{ k: 'mount', label: 'Mount', type: 'select', opts: ['Tripod', 'Sticks + slider', 'Dolly', 'Gimbal', 'Handheld', 'Easyrig', 'Jib / Crane', 'Car mount'] }, { k: 'fps', label: 'Frame rate', type: 'select', opts: ['23.976', '24', '25', '30', '48', '50', '60', '120'] }] },
+      { row: [{ k: 'iso', label: 'ISO', type: 'select', opts: ['100', '200', '400', '640', '800', '1600', '3200', '6400', '12800'] }, { k: 'shutter', label: 'Shutter', type: 'select', opts: ['45°', '90°', '144°', '172.8°', '180°', '270°', '360°'] }] },
+      { k: 'nd', label: 'ND', type: 'select', opts: ['—', '0.3', '0.6', '0.9', '1.2', '1.5', '1.8', '2.1', 'VND'] },
     );
   } else if (FRAME_TYPES.includes(it.type)) {
     const cats = it.type === 'diffusion' ? ['diff'] : it.type === 'bounce' ? ['bounce'] : it.type === 'net' ? ['net'] : it.type === 'flag' || it.type === 'neg' ? ['neg', 'net'] : ['diff', 'bounce', 'neg', 'net'];
@@ -1448,7 +1679,9 @@ function layerMembers(p, k) {
   if (k === 'draw') return p.draws.map(d => ({ d, id: d.id, name: d.type === 'text' ? '“' + d.text + '”' : d.type === 'dim' ? 'ระยะ ' + Math.hypot(d.pts[1][0] - d.pts[0][0], d.pts[1][1] - d.pts[0][1]).toFixed(2) + ' m' : d.type === 'arrow' ? 'ลูกศร' : 'เส้นวาด', color: d.color || INK }));
   if (k === 'bg') return [];
   const items = p.items.filter(it => layerOf(it) === k).map(it => ({ it, id: it.id, name: itemName(it), color: it.cat === 'light' ? lightColor(it) : it.color || '#8b8d98' }));
-  return items.reverse(); // top of the list = drawn last, like Photoshop
+  items.reverse(); // top of the list = drawn last, like Photoshop
+  if (k === 'room' && p.walls.length) items.push({ d: { lock: p.walls.every(w => w.lock), hide: p.walls.every(w => w.hide) }, id: '__walls', name: 'ผนัง ' + p.walls.length + ' เส้น', color: INK });
+  return items;
 }
 function renderLayers() {
   const p = P();
@@ -1460,7 +1693,7 @@ function renderLayers() {
     }).join('')}</div>` : '';
     return `<div class="lyr${L.hide ? ' hid' : ''}${L.lock ? ' lkd' : ''}"><button type="button" class="lyname" data-lyx="${k}"${mem.length ? '' : ' disabled'}><i class="lychev${open ? ' open' : ''}${mem.length ? '' : ' none'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></i><span class="lyico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ico}"/></svg></span><b>${name}</b><small>${cnt || ''}</small></button>${lyBtn(`data-lyh="${k}"`, !!L.hide, 'eye', L.hide ? 'แสดงเลเยอร์' : 'ซ่อนเลเยอร์')}${k === 'bg' ? '<span class="lyb ph"></span>' : lyBtn(`data-lyl="${k}"`, !!L.lock, 'lock', L.lock ? 'ปลดล็อกเลเยอร์' : 'ล็อกเลเยอร์')}</div>${sub}`;
   }).join('');
-  const any = p.layers && Object.keys(p.layers).length;
+  const any = (p.layers && Object.keys(p.layers).length) || p.walls.some(w => w.lock || w.hide) || p.items.some(i => i.lock || i.hide);
   pbody.innerHTML = `<h3>เลเยอร์</h3><div class="lylist">${rows}</div>
     <p class="lyhelp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${LY_LOCK}"/></svg>ล็อกแล้วแตะไม่โดน · ที่ซ่อนจะไม่ออกใน PDF / ภาพ</p>
     ${any ? '<div class="acts"><button class="btn sm" id="lyReset">แสดงและปลดล็อกทั้งหมด</button></div>' : ''}`;
@@ -1469,11 +1702,15 @@ function renderLayers() {
   $$('[data-lyx]', pbody).forEach(b => b.onclick = () => { S.lyOpen[b.dataset.lyx] = !S.lyOpen[b.dataset.lyx]; renderPanel(); });
   $$('[data-lyh]', pbody).forEach(b => b.onclick = () => { setLayer(p, b.dataset.lyh, 'hide', !lyr(p, b.dataset.lyh).hide); done(); });
   $$('[data-lyl]', pbody).forEach(b => b.onclick = () => { setLayer(p, b.dataset.lyl, 'lock', !lyr(p, b.dataset.lyl).lock); done(); });
+  const allWalls = (f, on) => p.walls.forEach(w => { if (on) w[f] = true; else w[f] = undefined; });
+  const wl = $('[data-il="__walls"]', pbody), wh = $('[data-ih="__walls"]', pbody);
+  if (wl) { wl.removeAttribute('data-il'); wl.onclick = () => { allWalls('lock', !p.walls.every(w => w.lock)); done(); }; }
+  if (wh) { wh.removeAttribute('data-ih'); wh.onclick = () => { allWalls('hide', !p.walls.every(w => w.hide)); done(); }; }
   $$('[data-ih]', pbody).forEach(b => b.onclick = () => { const o = find(b.dataset.ih); if (o.hide) delete o.hide; else o.hide = true; done(); });
   $$('[data-il]', pbody).forEach(b => b.onclick = () => { const o = find(b.dataset.il); if (o.lock) delete o.lock; else o.lock = true; done(); });
   $$('[data-lysel]', pbody).forEach(b => b.onclick = () => { const id = b.dataset.lysel; selectThing({ t: p.items.some(i => i.id === id) ? 'item' : 'draw', id }); S.tab = 'layers'; renderPanel(); });
   const rs = $('#lyReset', pbody);
-  if (rs) rs.onclick = () => { delete p.layers; p.items.forEach(i => { delete i.hide; delete i.lock; }); p.draws.forEach(d => { delete d.hide; delete d.lock; }); done(); };
+  if (rs) rs.onclick = () => { p.walls.forEach(w => { w.lock = undefined; w.hide = undefined; }); delete p.layers; p.items.forEach(i => { delete i.hide; delete i.lock; }); p.draws.forEach(d => { delete d.hide; delete d.lock; }); done(); };
 }
 function renderSceneTab() {
   const sc = S.scene, bg = sc.plan.bg;
@@ -1698,6 +1935,7 @@ function openRoom() {
     const pts = ROOMS.find(r => r[0] === b.dataset.room)[3](W, L).map(([x, y]) => [r2(x - W / 2), r2(y - L / 2)]);
     snap();
     P().walls = pts.map((a, i) => ({ id: uid(), a, b: pts[(i + 1) % pts.length], t: .12 }));
+    if (S.autoLock) P().walls.forEach(w => w.lock = true);
     save(); m.close(); fitView(); if (P().items.length) toast('เปลี่ยนห้องแล้ว · ย้อนกลับได้');
   };
 }
@@ -2007,11 +2245,11 @@ function sheetHeader(ctx, sc, cont) {
   ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
   ctx.fillStyle = '#86827a'; ctx.font = `500 30px ${FONT}`;
   ctx.fillText([p.name, p.client, p.date && fmtDate(p.date)].filter(Boolean).join('  ·  '), SM, SM + 20);
-  ctx.fillStyle = INK; ctx.font = `700 66px ${FONT}`;
+  ctx.fillStyle = '#2B2B2E'; ctx.font = `700 66px ${FONT}`;
   ctx.fillText(sceneTitle(sc) + (cont ? '  (ต่อ)' : ''), SM, SM + 105);
   ctx.fillStyle = '#6b6860'; ctx.font = `500 32px ${FONT}`;
   ctx.fillText([sc.location, sc.time].filter(Boolean).join('  ·  '), SM, SM + 155);
-  ctx.textAlign = 'right'; ctx.fillStyle = INK; ctx.font = `500 38px Outfit, ${FONT}`; ctx.fillText('dp plans', SW - SM, SM + 22);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#2B2B2E'; ctx.font = `500 38px Outfit, ${FONT}`; ctx.fillText('dp plans', SW - SM, SM + 22);
   { const cx = SW - SM - ctx.measureText('dp plans').width - 40, cy = SM + 8, r = 26;
     ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.clip();
     let g = ctx.createRadialGradient(cx + r * .6, cy + r * .6, 0, cx + r * .6, cy + r * .6, r * 2.2); g.addColorStop(0, '#8CC4FF'); g.addColorStop(.45, '#2F6BFF'); g.addColorStop(1, '#1B3FB8'); ctx.fillStyle = g; ctx.fillRect(cx - r, cy - r, 2 * r, 2 * r);
@@ -2055,7 +2293,7 @@ async function sceneSheets(sc) {
   ctx.strokeStyle = '#e1ddd3'; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(SM, ptop, pw, ph, 18) : ctx.rect(SM, ptop, pw, ph); ctx.stroke();
   // blocks
   const blocks = [];
-  const head = (t, n) => blocks.push({ keep: true, h: () => 64, draw: (c, x, y, w) => { c.fillStyle = INK; c.font = `700 34px ${FONT}`; c.fillText(t, x, y + 40); if (n != null) { c.fillStyle = '#86827a'; c.font = `500 28px ${FONT}`; c.textAlign = 'right'; c.fillText(n, x + w, y + 40); c.textAlign = 'left'; } c.fillStyle = '#ece8e0'; c.fillRect(x, y + 56, w, 2); } });
+  const head = (t, n) => blocks.push({ keep: true, h: () => 64, draw: (c, x, y, w) => { c.fillStyle = '#2B2B2E'; c.font = `700 34px ${FONT}`; c.fillText(t, x, y + 40); if (n != null) { c.fillStyle = '#86827a'; c.font = `500 28px ${FONT}`; c.textAlign = 'right'; c.fillText(n, x + w, y + 40); c.textAlign = 'left'; } c.fillStyle = '#ece8e0'; c.fillRect(x, y + 56, w, 2); } });
   const line = (t, opts = {}) => blocks.push({
     h: (c, w) => { c.font = `${opts.w || 500} ${opts.size || 27}px ${FONT}`; return wrap(c, t, w - (opts.sw ? 36 : 0)).length * (opts.size || 27) * 1.45 + 10; },
     draw: (c, x, y, w) => {
@@ -2077,7 +2315,7 @@ async function sceneSheets(sc) {
         else { c.fillStyle = col; c.globalAlpha = .14; c.beginPath(); c.roundRect ? c.roundRect(x, y + 8, tw, th, 10) : c.rect(x, y + 8, tw, th); c.fill(); c.globalAlpha = 1; c.fillStyle = col; c.font = `700 30px ${FONT}`; c.textAlign = 'center'; c.fillText(cam ? 'CAM ' + cam.label : '—', x + tw / 2, y + 78); c.textAlign = 'left'; }
         const tx = x + tw + 24, tw2 = w - tw - 24;
         c.fillStyle = col; c.beginPath(); c.arc(tx + 10, y + 30, 10, 0, 7); c.fill();
-        c.fillStyle = INK; c.font = `700 32px ${FONT}`; c.fillText(sh.num, tx + 30, y + 41);
+        c.fillStyle = '#2B2B2E'; c.font = `700 32px ${FONT}`; c.fillText(sh.num, tx + 30, y + 41);
         const nw = c.measureText(sh.num).width;
         c.font = `600 26px ${FONT}`; c.fillStyle = '#55524b';
         c.fillText([sh.size, sh.lens ? sh.lens + 'mm' : '', sh.move, cam ? 'Cam ' + cam.label : ''].filter(Boolean).join(' · '), tx + 30 + nw + 16, y + 40);
@@ -2165,6 +2403,8 @@ function openExport() {
   let scope = 'scene';
   const m = modal(`<h3>ส่งออกให้ทีม ${closeX}</h3>
     ${many ? `<div class="seg" id="exScope"><button data-s="scene" class="on">ซีนนี้</button><button data-s="all">ทุกซีน (${S.proj.scenes.length})</button></div>` : ''}
+    <div class="exinfo"><label class="fld"><span>ผู้ทำ</span><input id="exBy" value="${esc(S.proj.by || '')}" placeholder="ชื่อ DP / gaffer"></label><label class="fld"><span>เวอร์ชัน</span><input id="exVer" value="${esc(S.proj.ver || 'v1')}"></label>
+      <label class="exck"><input type="checkbox" id="exGear" checked><i></i>Gear list</label><label class="exck"><input type="checkbox" id="exPow" checked><i></i>Power</label></div>
     <div class="preview" id="exPrev"><small class="muted">กำลังสร้างตัวอย่าง…</small></div>
     <div class="exgrid">
       <button class="main" data-ex="pdf">PDF Breakdown<small>A4 แนวนอน · แปลนไฟ + shot list + ภาพบล็อก + รายการไฟ ซีนละหน้า</small></button>
