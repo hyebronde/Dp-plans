@@ -304,11 +304,11 @@ function setLayer(p, k, f, v) {
 }
 // what the canvas & exports should draw: hidden layers / items left out
 function visiblePlan(p) {
-  if (!p.layers && !p.items.some(i => i.hide) && !p.draws.some(d => d.hide)) return p;
+  if (!p.layers && !p.items.some(i => i.hide) && !p.draws.some(d => d.hide) && !p.walls.some(w => w.hide)) return p;
   const v = Object.create(Object.getPrototypeOf(p));
   Object.assign(v, p);
   v.items = p.items.filter(it => !itemHidden(p, it));
-  v.walls = lyr(p, 'room').hide ? [] : p.walls;
+  v.walls = lyr(p, 'room').hide ? [] : p.walls.filter(w => !w.hide);
   v.draws = p.draws.filter(d => !drawHidden(p, d));
   if (lyr(p, 'bg').hide) v.bg = null;
   return v;
@@ -588,7 +588,7 @@ function planSVG(sc, o) {
       const xs = s.pts.map(p => p[0]), ys = s.pts.map(p => p[1]), pad = .15;
       out += `<rect x="${Math.min(...xs) - pad}" y="${Math.min(...ys) - pad - (s.type === 'text' ? .2 : 0)}" width="${Math.max(...xs) - Math.min(...xs) + pad * 2}" height="${Math.max(...ys) - Math.min(...ys) + pad * 2 + (s.type === 'text' ? .2 : 0)}" fill="none" stroke="${ac}" stroke-width="${sw}" stroke-dasharray="${6 * px} ${4 * px}" rx="${6 * px}"/>`;
     }
-    if (!lyr(p0, 'room').lock) for (const w of p.walls) out += `<line data-wall="${w.id}" x1="${w.a[0]}" y1="${w.a[1]}" x2="${w.b[0]}" y2="${w.b[1]}" stroke="transparent" stroke-width="${Math.max(w.t || .12, 22 * px)}"/>`;
+    if (!lyr(p0, 'room').lock) for (const w of p.walls) out += `<line ${w.lock ? 'data-lk="1"' : `data-wall="${w.id}"`} x1="${w.a[0]}" y1="${w.a[1]}" x2="${w.b[0]}" y2="${w.b[1]}" stroke="transparent" stroke-width="${Math.max(w.t || .12, 22 * px)}"/>`;
     const pv = S.preview;
     if (pv) {
       if (pv.type === 'wall' || pv.type === 'calib' || pv.type === 'dim') {
@@ -793,24 +793,21 @@ const IC = {
   person: '<circle cx="12" cy="7" r="4"/><path d="M4 21a8 8 0 0116 0"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
-const TOOLS = [
-  { id: 'select', t: 'เลือก' },
-  { id: 'room', t: 'ห้องสำเร็จรูป', act: () => openRoom() },
-  { id: 'wall', t: 'ผนัง' },
-  { id: 'door', t: 'ประตู (แตะบนผนัง)' },
-  { id: 'window', t: 'หน้าต่าง (แตะบนผนัง)' },
-  { sep: 1 },
-  { id: 'light', t: 'ไฟ' },
-  { id: 'camera', t: 'กล้อง' },
-  { id: 'person', t: 'คน' },
-  { id: 'add', t: 'คลังอุปกรณ์ทั้งหมด', act: () => openLibrary() },
-  { sep: 1 },
-  { id: 'arrow', t: 'ลูกศร' },
-  { id: 'dim', t: 'วัดระยะ' },
-  { id: 'text', t: 'ข้อความ' },
-  { id: 'color', t: 'สีเส้น', act: () => { S.pen = PEN_COLORS[(PEN_COLORS.indexOf(S.pen) + 1) % PEN_COLORS.length]; renderTools(); } },
-  { id: 'view', t: 'มุมมอง: ธีม ตาราง ป้าย', act: () => toggleView() },
-];
+const TOOL_DEFS = {
+  select: { t: 'เลือก' },
+  room: { t: 'ห้องสำเร็จรูป', s: 'ห้อง', act: () => openRoom() },
+  wall: { t: 'ผนัง', s: 'ผนัง' },
+  door: { t: 'ประตู (แตะบนผนัง)', s: 'ประตู' },
+  window: { t: 'หน้าต่าง (แตะบนผนัง)', s: 'หน้าต่าง' },
+  light: { t: 'ไฟ' }, camera: { t: 'กล้อง' }, person: { t: 'คน' },
+  add: { t: 'คลังอุปกรณ์ทั้งหมด', act: () => openLibrary() },
+  arrow: { t: 'ลูกศร', s: 'ลูกศร' }, dim: { t: 'วัดระยะ', s: 'วัดระยะ' }, text: { t: 'ข้อความ', s: 'ข้อความ' },
+  color: { t: 'สีเส้น', s: 'สี', act: () => { S.pen = PEN_COLORS[(PEN_COLORS.indexOf(S.pen) + 1) % PEN_COLORS.length]; renderTools(); openFly('draw'); } },
+};
+const GROUPS = { room: { t: 'ห้อง: ผนัง ประตู หน้าต่าง', items: ['wall', 'door', 'window', 'room'] }, draw: { t: 'วาด: ลูกศร วัดระยะ ข้อความ', items: ['arrow', 'dim', 'text', 'color'] } };
+const TOOLS = [{ id: 'select' }, { group: 'room' }, { sep: 1 }, { id: 'light' }, { id: 'camera' }, { id: 'person' }, { id: 'add' }, { sep: 1 }, { group: 'draw' }];
+const groupOf = id => Object.keys(GROUPS).find(g => GROUPS[g].items.includes(id));
+S.grp = { room: 'wall', draw: 'arrow' };
 const PLACE = { light: 'cob', camera: 'camera', person: 'talent', door: 'door', window: 'window' };
 const HINTS = {
   wall: 'ลากเพื่อวาด · ลากกลับจุดเริ่ม = ปิดห้อง',
@@ -827,18 +824,18 @@ function toggleView(force) {
   if (v && !force) { v.remove(); return; }
   if (!v) { v = document.createElement('div'); v.id = 'vpop'; v.setAttribute('role', 'dialog'); document.body.appendChild(v); }
   const seg = (k, opts, cur) => `<div class="qseg" data-v="${k}">${opts.map(([val, n]) => `<button type="button" data-val="${val}" class="${cur === val ? 'on' : ''}">${n}</button>`).join('')}</div>`;
-  const sw = (k, on, n) => `<div class="qline"><span>${n}</span><label class="qsw"><input type="checkbox" data-vs="${k}"${on ? ' checked' : ''} aria-label="${n}"><i></i></label></div>`;
+  const sw = (k, on, n) => `<label class="qline"><span>${n}</span><span class="qsw"><input type="checkbox" data-vs="${k}"${on ? ' checked' : ''}><i></i></span></label>`;
   const anyCov = cams().some(c => c.cov);
   v.innerHTML = `<b class="vt">มุมมอง</b>
     <small class="vl">ธีมแปลน</small>${seg('theme', [['soft', 'Soft'], ['night', 'Night']], S.theme)}
     <small class="vl">ป้ายชื่อ</small>${seg('labels', [['short', 'ย่อ'], ['full', 'เต็ม'], ['off', 'ซ่อน']], S.labelMode || 'short')}
     ${sw('grid', S.grid !== false, 'ตาราง')}${sw('cov', anyCov, 'Coverage ทุกกล้อง')}${sw('lock', !!S.autoLock, 'ล็อกผนังเมื่อปิดห้อง')}`;
-  const b = $('[data-tool="view"]').getBoundingClientRect(), W = innerWidth, H = innerHeight;
+  const b = $('#btnView').getBoundingClientRect(), W = innerWidth, H = innerHeight;
   v.style.visibility = 'hidden'; v.hidden = false;
   const vw = v.offsetWidth, vh = v.offsetHeight;
-  let x = b.right + 10, y = b.top + b.height / 2 - vh / 2;
-  if (x + vw > W - 8) { x = b.left + b.width / 2 - vw / 2; y = b.top - vh - 10; }
-  v.style.left = Math.round(Math.max(8, Math.min(W - vw - 8, x))) + 'px'; v.style.top = Math.round(Math.max(8, Math.min(H - vh - 8, y))) + 'px'; v.style.visibility = '';
+  let x = W - vw - 8, y = b.bottom + 8;
+  v.style.maxHeight = (H - y - 8) + 'px';
+  v.style.left = Math.round(Math.max(8, Math.min(W - vw - 8, x))) + 'px'; v.style.top = Math.round(y) + 'px'; v.style.visibility = '';
   v.onclick = e => {
     const bt = e.target.closest('[data-val]'); if (!bt) return;
     const k = bt.parentNode.dataset.v, val = bt.dataset.val;
@@ -854,17 +851,56 @@ function toggleView(force) {
     render();
   });
 }
-document.addEventListener('pointerdown', e => { const v = $('#vpop'); if (v && !v.contains(e.target) && !e.target.closest('[data-tool="view"]')) v.remove(); }, true);
+document.addEventListener('pointerdown', e => { const v = $('#vpop'); if (v && !v.contains(e.target) && !e.target.closest('#btnView')) v.remove(); }, true);
+$('#btnView').onclick = () => toggleView();
+const toolSVG = id => id === 'color' ? `<span class="dot" style="background:${S.pen}"></span>` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[id]}</svg>`;
 function renderTools() {
   $('#tools').innerHTML = TOOLS.map(t => {
     if (t.sep) return '<div class="tsep"></div>';
-    const on = S.tool === t.id;
-    const inner = t.id === 'color' ? `<span class="dot" style="background:${S.pen}"></span>` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${IC[t.id]}</svg>`;
-    return `<button class="tool${on ? ' on' : ''}" data-tool="${t.id}" title="${t.t}" aria-label="${t.t}">${inner}</button>`;
+    if (t.group) {
+      const g = GROUPS[t.group], cur = S.grp[t.group], on = g.items.includes(S.tool);
+      return `<button class="tool grp${on ? ' on' : ''}" data-group="${t.group}" title="${g.t}" aria-label="${g.t}" aria-haspopup="true">${toolSVG(cur)}<i class="more" aria-hidden="true"></i></button>`;
+    }
+    const d = TOOL_DEFS[t.id];
+    return `<button class="tool${S.tool === t.id ? ' on' : ''}" data-tool="${t.id}" title="${d.t}" aria-label="${d.t}">${toolSVG(t.id)}</button>`;
   }).join('');
   $('#hint').textContent = HINTS[S.tool] || '';
+  const f = $('#tfly'); if (f && !f.hidden) openFly(f.dataset.g);
   fitTools();
 }
+// a small row of the group's tools, next to the group button
+function openFly(g) {
+  let f = $('#tfly');
+  if (!f) { f = document.createElement('div'); f.id = 'tfly'; f.setAttribute('role', 'menu'); stage.appendChild(f); }
+  f.dataset.g = g; f.hidden = false;
+  f.innerHTML = GROUPS[g].items.map(id => `<button type="button" role="menuitem" class="fl${S.tool === id ? ' on' : ''}" data-fly="${id}" aria-label="${TOOL_DEFS[id].t}" title="${TOOL_DEFS[id].t}">${toolSVG(id)}<small>${TOOL_DEFS[id].s}</small></button>`).join('');
+  const b = $(`[data-group="${g}"]`); if (!b) return;
+  const br = b.getBoundingClientRect(), sr = stage.getBoundingClientRect(), tr = $('#tools').getBoundingClientRect();
+  const vertical = tr.height > tr.width;
+  const w = f.offsetWidth, h = f.offsetHeight;
+  let x, y;
+  if (vertical) { x = tr.right - sr.left + 10; y = br.top - sr.top + br.height / 2 - h / 2; }
+  else { x = br.left - sr.left + br.width / 2 - w / 2; y = tr.top - sr.top - h - 10; }
+  x = clamp(x, 8, sr.width - w - 8); y = clamp(y, 8, sr.height - h - 8);
+  for (const o of [$('#zoom'), isFloat() && !panel.classList.contains('min') ? null : panel]) {
+    if (!o || !o.offsetWidth || getComputedStyle(o).display === 'none') continue;
+    const r = o.getBoundingClientRect(), ox = r.left - sr.left, oy = r.top - sr.top;
+    if (x < ox + r.width && x + w > ox && y < oy + r.height && y + h > oy) {
+      if (vertical) y = oy + r.height + 8 + h < sr.height ? oy + r.height + 8 : oy - h - 8;
+      else x = ox - w - 8 > 8 ? ox - w - 8 : ox + r.width + 8;
+    }
+  }
+  f.style.left = clamp(x, 8, sr.width - w - 8) + 'px'; f.style.top = clamp(y, 8, sr.height - h - 8) + 'px';
+}
+function closeFly() { const f = $('#tfly'); if (f) f.hidden = true; }
+stage.addEventListener('click', e => {
+  const b = e.target.closest('[data-fly]'); if (!b) return;
+  const id = b.dataset.fly, g = groupOf(id), d = TOOL_DEFS[id];
+  if (d.act) { d.act(); if (id !== 'color') closeFly(); return; }
+  S.grp[g] = id; setTool(id); closeFly();
+});
+document.addEventListener('pointerdown', e => { const f = $('#tfly'); if (f && !f.hidden && !f.contains(e.target) && !e.target.closest('[data-group]')) closeFly(); }, true);
+
 function fitTools() {
   const t = $('#tools'), root = document.documentElement;
   if (!t || !stage.clientHeight) return;
@@ -876,16 +912,24 @@ function fitTools() {
 }
 new ResizeObserver(() => fitTools()).observe(document.querySelector('#stage'));
 $('#tools').addEventListener('click', e => {
+  const gb = e.target.closest('[data-group]');
+  if (gb) {
+    const g = gb.dataset.group, f = $('#tfly');
+    if (f && !f.hidden && f.dataset.g === g) return closeFly();
+    if (!GROUPS[g].items.includes(S.tool) && !TOOL_DEFS[S.grp[g]].act) setTool(S.grp[g]);
+    return openFly(g);
+  }
   const b = e.target.closest('[data-tool]'); if (!b) return;
-  const t = TOOLS.find(x => x.id === b.dataset.tool);
+  closeFly();
+  const t = TOOL_DEFS[b.dataset.tool];
   if (t.act) return t.act();
-  setTool(t.id);
+  setTool(b.dataset.tool);
 });
-function setTool(id) { S.tool = id; S.preview = null; renderTools(); render(); }
+function setTool(id) { S.tool = id; S.preview = null; const g = groupOf(id); if (g && !TOOL_DEFS[id].act) S.grp[g] = id; renderTools(); render(); }
 
 // ---------- pointer interaction ----------
 const ptrs = new Map();
-let op = null, pinch = null;
+let op = null, pinch = null, tapN = null, spaceDown = false;
 function toWorld(cx, cy) { const r = svg.getBoundingClientRect(); return [(cx - r.left - S.view.x) / S.view.z, (cy - r.top - S.view.y) / S.view.z]; }
 function local(cx, cy) { const r = svg.getBoundingClientRect(); return [cx - r.left, cy - r.top]; }
 function wallEnds(exclude) { const pts = []; P().walls.forEach(w => { if (w.id !== exclude) pts.push(w.a, w.b); }); return pts; }
@@ -973,6 +1017,11 @@ svg.addEventListener('pointerdown', e => {
   if (e.button > 0) return;
   svg.setPointerCapture(e.pointerId);
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (e.pointerType === 'touch') {
+    if (ptrs.size === 1) tapN = { n: 1, t: Date.now(), moved: false };
+    else if (tapN) tapN.n = Math.max(tapN.n, ptrs.size);
+  }
+  if (ptrs.size === 3) { pinch = null; op = null; return; }
   if (ptrs.size === 2) {
     if (op && op.kind === 'stroke') S.preview = null;
     op = null;
@@ -985,6 +1034,7 @@ svg.addEventListener('pointerdown', e => {
   const w = toWorld(e.clientX, e.clientY), t = e.target;
   const start = { cx: e.clientX, cy: e.clientY, w };
   const tool = S.tool;
+  if (spaceDown || e.button === 1) { op = { kind: 'pan', v: { ...S.view }, ...start }; return; }
   if (TOOL_LAYER[tool] && !layerGate(TOOL_LAYER[tool])) { op = { kind: 'pan', v: { ...S.view }, ...start }; return; }
   if (tool === 'select') {
     const h = t.closest('[data-handle]'), g = t.closest('[data-id]'), wl = t.closest('[data-wall]'), dr = t.closest('[data-draw]');
@@ -1005,7 +1055,7 @@ svg.addEventListener('pointerdown', e => {
       selectThing({ t: 'wall', id: wa.id });
       op = { kind: 'moveWall', orig: { a: [...wa.a], b: [...wa.b] }, ...start };
     } else {
-      if (t.closest('[data-lk]')) toast('ล็อกอยู่ · ปลดได้ที่แท็บเลเยอร์');
+      if (t.closest('[data-lk]')) toast('ล็อกอยู่ · ปลดได้ที่แท็บเลเยอร์ › ห้อง');
       if (S.sel) selectThing(null);
       if (S.activeShot) { S.activeShot = null; renderPanel(); }
       op = { kind: 'pan', v: { ...S.view }, ...start };
@@ -1026,6 +1076,7 @@ svg.addEventListener('pointerdown', e => {
 });
 svg.addEventListener('pointermove', e => {
   if (!ptrs.has(e.pointerId)) return;
+  if (tapN && !tapN.moved) { const p0 = ptrs.get(e.pointerId); if (Math.hypot(e.clientX - p0.x, e.clientY - p0.y) > 10) tapN.moved = true; }
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && ptrs.size >= 2) {
     const [a, b] = [...ptrs.values()];
@@ -1094,12 +1145,16 @@ svg.addEventListener('pointermove', e => {
 function endPointer(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
+  if (tapN && ptrs.size === 0) {
+    const g = tapN; tapN = null;
+    if (g.n >= 2 && !g.moved && Date.now() - g.t < 350) { pinch = null; op = null; undoRedo(g.n === 2 ? -1 : 1); toast(g.n === 2 ? 'ย้อนกลับ' : 'ทำซ้ำ'); return; }
+  }
   if (pinch) { if (ptrs.size < 2) pinch = null; op = null; return; }
   if (!op) return;
   const o = op; op = null;
   const pv = S.preview;
   if (o.kind === 'wall' && pv) {
-    if (Math.hypot(pv.b[0] - pv.a[0], pv.b[1] - pv.a[1]) >= .1) { snap(); P().walls.push({ id: uid(), a: pv.a, b: pv.b, t: .12 }); save(); if (pv.snapKind === 'ปิดห้อง ✓') { if (S.autoLock) { setLayer(P(), 'room', 'lock', true); setTool('select'); toast('ปิดห้องแล้ว · ล็อกผนังให้แล้ว'); } else toast('ปิดห้องแล้ว'); } }
+    if (Math.hypot(pv.b[0] - pv.a[0], pv.b[1] - pv.a[1]) >= .1) { snap(); P().walls.push({ id: uid(), a: pv.a, b: pv.b, t: .12 }); save(); if (pv.snapKind === 'ปิดห้อง ✓') { if (S.autoLock) { P().walls.forEach(w => w.lock = true); setTool('select'); toast('ปิดห้องแล้ว · ล็อกผนังให้แล้ว'); } else toast('ปิดห้องแล้ว'); } }
     S.preview = null;
   } else if (o.kind === 'dim' && pv) {
     if (Math.hypot(pv.b[0] - pv.a[0], pv.b[1] - pv.a[1]) >= .1) { snap(); P().draws.push({ id: uid(), type: 'dim', pts: [pv.a, pv.b] }); save(); }
@@ -1155,6 +1210,7 @@ $('#zoom').addEventListener('click', e => {
   if (z === 'fit') return fitView();
   zoomAt(z === 'in' ? 1.25 : .8, stage.clientWidth / 2, stage.clientHeight / 2);
 });
+addEventListener('keyup', e => { if (e.key === ' ') { spaceDown = false; svg.style.cursor = ''; } });
 addEventListener('keydown', e => {
   if ($('#editor').hidden || e.target.closest('input,textarea,select') || $('.mback')) return;
   const mod = e.metaKey || e.ctrlKey;
@@ -1163,7 +1219,8 @@ addEventListener('keydown', e => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel) { e.preventDefault(); deleteSel(); }
   else if (e.key === 'Escape') { setTool('select'); selectThing(null); }
   else if (e.key.toLowerCase() === 'r' && S.sel?.t === 'item') { snap(); findSel().rot = normDeg((findSel().rot || 0) + (e.shiftKey ? -15 : 15)); save(); render(); syncInspectorPos(); }
-  else if (!mod) { const m = { v: 'select', w: 'wall', a: 'arrow', p: 'pen', m: 'dim', t: 'text' }[e.key.toLowerCase()]; if (m) setTool(m); }
+  else if (e.key === ' ') { e.preventDefault(); if (!spaceDown) { spaceDown = true; svg.style.cursor = 'grab'; } }
+  else if (!mod) { const m = { v: 'select', w: 'wall', d: 'door', n: 'window', l: 'light', c: 'camera', p: 'person', a: 'arrow', m: 'dim', t: 'text' }[e.key.toLowerCase()]; if (m) setTool(m); }
 });
 new ResizeObserver(() => render()).observe(stage);
 
@@ -1215,7 +1272,7 @@ function renderQuick() {
       + `<div class="qrow">${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('dup', ICQ.dup, 'ทำซ้ำ')}${qbtn('del', ICQ.del, 'ลบ')}${qbtn('lock', LY_LOCK, 'ล็อก')}</div>`;
   } else if (it.type === 'camera') {
     h = head(ICQ.cam, it.color, it.label || 'Cam', it.body || 'กล้อง', `<span class="qfov">FOV ${hfov(it).toFixed(0)}°</span>`)
-      + `<div class="qline"><span>Coverage</span><label class="qsw"><input type="checkbox" data-qcov${it.cov ? ' checked' : ''} aria-label="Coverage"><i></i></label></div>`
+      + `<label class="qline"><span>Coverage</span><span class="qsw"><input type="checkbox" data-qcov${it.cov ? ' checked' : ''}><i></i></span></label>`
       + `<div class="qseg" role="group" aria-label="Move">${[['0', 'Off'], ['1', '1→2'], ['2', '1→2→3']].map(([v, n]) => `<button type="button" data-qmv="${v}" class="${(it.mv || []).length === +v ? 'on' : ''}">${n}</button>`).join('')}</div>`
       + `<div class="qchips">${[18, 24, 35, 50, 85, 135].map(l => `<button type="button" data-ql="${l}" class="${+it.lens === l ? 'on' : ''}">${l}</button>`).join('')}</div>`
       + `<div class="qrow">${qbtn('aim', ICQ.aim, it.aim ? 'เลิกเล็ง' : 'เล็งไปที่คนใกล้สุด', !!it.aim)}${qbtn('shot', 'M12 5v14M5 12h14', 'เพิ่มช็อตจากกล้องนี้')}${qbtn('rot', ICQ.rot, 'หมุน 90°')}${qbtn('more', ICQ.more, 'รายละเอียดทั้งหมด')}</div>`
@@ -1315,8 +1372,21 @@ function placeQuick() {
       else { x = Math.min(sx - w / 2, pl - w - 14); y = sy + gap; }
     }
   }
-  q.style.left = clamp(x, minX, Math.max(minX, W - w - 10)) + 'px';
-  q.style.top = clamp(y, 10, Math.max(10, H - h - (isFloat() ? 70 : 10))) + 'px';
+  const tlr = tl.getBoundingClientRect(), slr = stage.getBoundingClientRect();
+  const bottomGap = tlr.width > tlr.height ? H - (tlr.top - slr.top) + 10 : isFloat() ? 70 : 10;
+  const qx = clamp(x, minX, Math.max(minX, W - w - 10)), qy = clamp(y, 10, Math.max(10, H - h - bottomGap));
+  q.style.left = qx + 'px';
+  q.style.top = qy + 'px';
+  if (!S.qpos && S.qpanFor !== it.id) {
+    S.qpanFor = it.id;
+    const sx = S.view.x + it.x * S.view.z, sy = S.view.y + it.y * S.view.z, r = itemR(it) * S.view.z + 12;
+    if (sx + r > qx && sx - r < qx + w && sy + r > qy && sy - r < qy + h) {
+      // slide the plan so the item sits in the free strip beside the popover
+      const leftFree = qx - minX, rightFree = W - (qx + w);
+      const tx = leftFree >= rightFree ? minX + leftFree / 2 : qx + w + rightFree / 2;
+      S.view.x += tx - sx; render();
+    }
+  }
 }
 // drag a floating window by its handle
 function dragBy(el, handleSel, store) {
@@ -1340,6 +1410,7 @@ dragBy($('#panel'), '.grab', ([x, y]) => {
 
 // ---------- panel ----------
 const panel = $('#panel'), pbody = $('.pbody');
+new ResizeObserver(() => { document.documentElement.style.setProperty('--panelH', panel.offsetHeight + 'px'); closeFly(); }).observe(panel);
 function openPanel() { panel.classList.remove('min'); }
 $('.ptabs').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]');
@@ -1577,7 +1648,9 @@ function layerMembers(p, k) {
   if (k === 'draw') return p.draws.map(d => ({ d, id: d.id, name: d.type === 'text' ? '“' + d.text + '”' : d.type === 'dim' ? 'ระยะ ' + Math.hypot(d.pts[1][0] - d.pts[0][0], d.pts[1][1] - d.pts[0][1]).toFixed(2) + ' m' : d.type === 'arrow' ? 'ลูกศร' : 'เส้นวาด', color: d.color || INK }));
   if (k === 'bg') return [];
   const items = p.items.filter(it => layerOf(it) === k).map(it => ({ it, id: it.id, name: itemName(it), color: it.cat === 'light' ? lightColor(it) : it.color || '#8b8d98' }));
-  return items.reverse(); // top of the list = drawn last, like Photoshop
+  items.reverse(); // top of the list = drawn last, like Photoshop
+  if (k === 'room' && p.walls.length) items.push({ d: { lock: p.walls.every(w => w.lock), hide: p.walls.every(w => w.hide) }, id: '__walls', name: 'ผนัง ' + p.walls.length + ' เส้น', color: INK });
+  return items;
 }
 function renderLayers() {
   const p = P();
@@ -1589,7 +1662,7 @@ function renderLayers() {
     }).join('')}</div>` : '';
     return `<div class="lyr${L.hide ? ' hid' : ''}${L.lock ? ' lkd' : ''}"><button type="button" class="lyname" data-lyx="${k}"${mem.length ? '' : ' disabled'}><i class="lychev${open ? ' open' : ''}${mem.length ? '' : ' none'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></i><span class="lyico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ico}"/></svg></span><b>${name}</b><small>${cnt || ''}</small></button>${lyBtn(`data-lyh="${k}"`, !!L.hide, 'eye', L.hide ? 'แสดงเลเยอร์' : 'ซ่อนเลเยอร์')}${k === 'bg' ? '<span class="lyb ph"></span>' : lyBtn(`data-lyl="${k}"`, !!L.lock, 'lock', L.lock ? 'ปลดล็อกเลเยอร์' : 'ล็อกเลเยอร์')}</div>${sub}`;
   }).join('');
-  const any = p.layers && Object.keys(p.layers).length;
+  const any = (p.layers && Object.keys(p.layers).length) || p.walls.some(w => w.lock || w.hide) || p.items.some(i => i.lock || i.hide);
   pbody.innerHTML = `<h3>เลเยอร์</h3><div class="lylist">${rows}</div>
     <p class="lyhelp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${LY_LOCK}"/></svg>ล็อกแล้วแตะไม่โดน · ที่ซ่อนจะไม่ออกใน PDF / ภาพ</p>
     ${any ? '<div class="acts"><button class="btn sm" id="lyReset">แสดงและปลดล็อกทั้งหมด</button></div>' : ''}`;
@@ -1598,11 +1671,15 @@ function renderLayers() {
   $$('[data-lyx]', pbody).forEach(b => b.onclick = () => { S.lyOpen[b.dataset.lyx] = !S.lyOpen[b.dataset.lyx]; renderPanel(); });
   $$('[data-lyh]', pbody).forEach(b => b.onclick = () => { setLayer(p, b.dataset.lyh, 'hide', !lyr(p, b.dataset.lyh).hide); done(); });
   $$('[data-lyl]', pbody).forEach(b => b.onclick = () => { setLayer(p, b.dataset.lyl, 'lock', !lyr(p, b.dataset.lyl).lock); done(); });
+  const allWalls = (f, on) => p.walls.forEach(w => { if (on) w[f] = true; else w[f] = undefined; });
+  const wl = $('[data-il="__walls"]', pbody), wh = $('[data-ih="__walls"]', pbody);
+  if (wl) { wl.removeAttribute('data-il'); wl.onclick = () => { allWalls('lock', !p.walls.every(w => w.lock)); done(); }; }
+  if (wh) { wh.removeAttribute('data-ih'); wh.onclick = () => { allWalls('hide', !p.walls.every(w => w.hide)); done(); }; }
   $$('[data-ih]', pbody).forEach(b => b.onclick = () => { const o = find(b.dataset.ih); if (o.hide) delete o.hide; else o.hide = true; done(); });
   $$('[data-il]', pbody).forEach(b => b.onclick = () => { const o = find(b.dataset.il); if (o.lock) delete o.lock; else o.lock = true; done(); });
   $$('[data-lysel]', pbody).forEach(b => b.onclick = () => { const id = b.dataset.lysel; selectThing({ t: p.items.some(i => i.id === id) ? 'item' : 'draw', id }); S.tab = 'layers'; renderPanel(); });
   const rs = $('#lyReset', pbody);
-  if (rs) rs.onclick = () => { delete p.layers; p.items.forEach(i => { delete i.hide; delete i.lock; }); p.draws.forEach(d => { delete d.hide; delete d.lock; }); done(); };
+  if (rs) rs.onclick = () => { p.walls.forEach(w => { w.lock = undefined; w.hide = undefined; }); delete p.layers; p.items.forEach(i => { delete i.hide; delete i.lock; }); p.draws.forEach(d => { delete d.hide; delete d.lock; }); done(); };
 }
 function renderSceneTab() {
   const sc = S.scene, bg = sc.plan.bg;
@@ -1827,7 +1904,7 @@ function openRoom() {
     const pts = ROOMS.find(r => r[0] === b.dataset.room)[3](W, L).map(([x, y]) => [r2(x - W / 2), r2(y - L / 2)]);
     snap();
     P().walls = pts.map((a, i) => ({ id: uid(), a, b: pts[(i + 1) % pts.length], t: .12 }));
-    if (S.autoLock) setLayer(P(), 'room', 'lock', true);
+    if (S.autoLock) P().walls.forEach(w => w.lock = true);
     save(); m.close(); fitView(); if (P().items.length) toast('เปลี่ยนห้องแล้ว · ย้อนกลับได้');
   };
 }

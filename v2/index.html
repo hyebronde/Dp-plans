@@ -552,6 +552,45 @@ html.night #editor{background:#0c0d10}
 html.night #stage{background:#111317;box-shadow:inset 0 0 0 1px #23262c}
 html.night .ed-top,html.night #tools,html.night #zoom,html.night #panel,html.night #qpop,html.night #vpop,html.night #hint,html.night #toast,html.night .modal{filter:invert(.9) hue-rotate(180deg) saturate(1.3)}
 html.night .modal .preview,html.night .modal img,html.night #panel img,html.night #panel .lyth,html.night #panel .sw,html.night #qpop .swgrid,html.night #qpop .qico,html.night #panel .shot img,html.night .ed-top .logo{filter:invert(1) hue-rotate(180deg)}
+
+/* v3: 44pt targets, grouped tools, fly-out, view in the top bar */
+.tool,html.lay-outer .tool,html.lay-short .tool{width:44px;height:44px}
+@media (max-width:820px){html:not(.lay-lap):not(.lay-book) .tool{width:44px;height:44px}html:not(.lay-lap):not(.lay-book) .ed-main:has(#panel:not(.min)) #tools{max-height:none}}
+.ed-top .ib,html.lay-short .ed-top .ib{width:44px;height:44px;flex:none}
+.tool.grp .more{position:absolute;right:6px;bottom:6px;width:0;height:0;border-left:5px solid transparent;border-bottom:5px solid currentColor;opacity:.55}
+.tool .dot{width:20px;height:20px}
+#tfly{position:absolute;z-index:25;display:flex;gap:4px;padding:6px;border-radius:22px;background:#E8E9EC;box-shadow:10px 10px 26px #b5b7bd,-6px -6px 18px #fff}
+#tfly .fl{width:58px;min-height:56px;border:0;background:transparent;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#2B2B2E;padding:4px 2px}
+#tfly .fl svg{width:22px;height:22px}
+#tfly .fl small{font-size:12px;font-weight:600;color:#5f6167;white-space:nowrap}
+#tfly .fl.on{color:#FF7A1A;box-shadow:var(--in)}
+#tfly .fl.on small{color:#FF7A1A}
+#tfly .fl .dot{width:22px;height:22px;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #c9cbd0}
+html.night #tfly{filter:invert(.9) hue-rotate(180deg) saturate(1.3)}
+html.night #tfly .dot{filter:invert(1) hue-rotate(180deg)}
+/* phone with the sheet open: tools become a row just above the sheet */
+html:not(.float-ui):not(.lay-short):not(.lay-lap):not(.lay-book) .ed-main:has(#panel:not(.min)) #tools{flex-direction:row;top:auto;left:50%;transform:translateX(-50%);bottom:calc(var(--panelH,50%) + 10px);max-height:none;overflow:visible}
+html:not(.float-ui):not(.lay-short):not(.lay-lap):not(.lay-book) .ed-main:has(#panel:not(.min)) #tools .tsep{width:1px;height:auto;margin:6px 3px}
+/* touch: pinch zooms, so only "fit" stays */
+@media (pointer:coarse){#zoom [data-z="in"],#zoom [data-z="out"]{display:none}#zoom button{min-width:56px;height:44px}}
+/* popover / menus: 40-44pt rows */
+.qchips button{height:44px}
+.qseg button{min-height:40px}
+.qsw::before{content:"";position:absolute;inset:-8px -2px}
+label.qline{min-height:44px;cursor:pointer;margin:0 2px 4px}
+.lyb{width:44px;height:44px}
+#vpop{overflow:auto}
+#vpop .vl{font-size:12.5px}
+html.lay-short .ptabs button{min-height:44px}
+
+#stage:has(#tfly:not([hidden])) #hint{opacity:0}
+html.lay-short #panel:not(.min){max-height:calc(var(--appH,100vh) - var(--topH,48px) - 88px)}
+html.lay-short #panel:not(.min) .pbody{overflow:auto}
+html.lay-short #qpop .qchips{display:none}
+html.q-compact .qb{height:44px}
+.lyname{min-height:44px}
+.qk::-webkit-slider-thumb,.qd::-webkit-slider-thumb{width:30px;height:30px}
+.qk::-moz-range-thumb,.qd::-moz-range-thumb{width:30px;height:30px}
 </style>
 </head>
 <body>
@@ -574,6 +613,7 @@ html.night .modal .preview,html.night .modal img,html.night #panel img,html.nigh
     <div class="sp"></div>
     <button class="ib" id="btnUndo" title="ย้อนกลับ" aria-label="ย้อนกลับ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
     <button class="ib" id="btnRedo" title="ทำซ้ำ" aria-label="ทำซ้ำ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg></button>
+    <button class="ib" id="btnView" title="มุมมอง: ธีม ป้าย ตาราง" aria-label="มุมมอง" aria-haspopup="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
     <button class="btn primary" id="btnExport">ส่งออก</button>
   </header>
   <div class="ed-main">
